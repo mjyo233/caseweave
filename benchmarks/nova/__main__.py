@@ -24,8 +24,9 @@ from caseweave.core import Book, capture, require
 from caseweave.handoff import FORMAT
 import chain
 import dispatch
+import evidence_plan
 
-DISPATCH_ARMS = ("E", "E2")
+DISPATCH_ARMS = ("E", "E2", "E3")
 CHAIN_ARMS = ("D3", *DISPATCH_ARMS)
 SINGLE_ARMS = ("D2", *CHAIN_ARMS)
 CLOSED_ARMS = ("D", *SINGLE_ARMS)
@@ -471,9 +472,10 @@ def save(out, results):
             meta.get("review_origin") == "supplement"
             or meta.get("chain_origin") == "new"
         ):
-            ds_tokens = results[
-                {"D3": "DS_chain", "E": "DS_dispatch"}.get(order, "DS_review")
-            ]["total"]
+            extra_stage = "DS_review"
+            if meta.get("chain_origin") == "new":
+                extra_stage = "DS_dispatch" if order in DISPATCH_ARMS else "DS_chain"
+            ds_tokens = results[extra_stage]["total"]
             cx = metrics["codex_total"]
             metrics["incremental_tokens"] = (
                 ds_tokens + cx if ds_tokens is not None and cx is not None else None
@@ -658,9 +660,12 @@ def investigate_links(out, manifest, results, budget=None):
     meta = json.loads((out / "run.json").read_text())
     meta.update(chain_dsh=version, chain_origin="new")
     write(out / "run.json", meta)
-    (out / "chain-job.txt").write_text(
-        dispatch.job(budget) if budget else chain.JOB, encoding="utf8"
-    )
+    instructions = chain.JOB
+    if budget:
+        instructions = (
+            evidence_plan.job(budget) if meta["order"] == "E3" else dispatch.job(budget)
+        )
+    (out / "chain-job.txt").write_text(instructions, encoding="utf8")
     with tempfile.TemporaryDirectory(dir=tmp, prefix="nova-") as name:
         win = Path(name).resolve()
         folder = win / "testbed"
@@ -793,12 +798,12 @@ def evaluate(
                 if arm in DISPATCH_ARMS:
                     prior = checked_output(out, "D2.answer.txt")
                     rows = dispatch.tasks(prior, audit)
-                    if arm == "E2":
+                    if arm == "E2" or (arm == "E3" and stage in results):
                         require(
                             stage in results
                             and rows
                             == json.loads(checked_output(out, "dispatch.json")),
-                            "E2 缺少补证或调度任务不一致",
+                            "缺少补证或调度任务不一致",
                         )
                     else:
                         write(out / "dispatch.json", rows)
@@ -823,11 +828,28 @@ def evaluate(
                     except ValueError:
                         results[stage]["status"] = "budget-stop"
                         raise
+                    if arm == "E3":
+                        raw = delta
+                        delta = evidence_plan.prepare(raw, rows, len(refs))
                     original_packet = packet
                     packet = dispatch.incremental(
                         clean, manifest, refs, packet, audit, prior, delta, budget
                     )
-                    prefix += dispatch.RULES
+                    prefix += evidence_plan.RULES if arm == "E3" else dispatch.RULES
+                    if arm == "E3":
+                        packet = dispatch.restore_sources(
+                            packet, original_packet, audit
+                        )
+                        packet = evidence_plan.attach(packet, raw, audit, budget)
+                        chars = len(prefix + packet + suffix)
+                        report = evidence_plan.acceptance(audit, chars, budget)
+                        write(out / "acceptance.json", report)
+                        pending = report["pending_search"]
+                        require(not pending, f"任务 {pending} 仍有可检索缺口，暂停复审")
+                        print(
+                            f"E3 路径验收 {len(rows)} 项，保留原文 {len(refs)} 段，提示词 {chars}/{budget.prompt} 字符",
+                            flush=True,
+                        )
                     if arm == "E2":
                         require(
                             hashlib.sha256(
@@ -955,7 +977,7 @@ def restore(
     """Read a previous DS run, rebuilding all model inputs from the pinned archive."""
     if order == "E2" and source == Path("latest-E"):
         source = latest_completed("E")
-    if order in ("D3", "E") and source == Path("latest-D2"):
+    if order in ("D3", "E", "E3") and source == Path("latest-D2"):
         source = latest_completed("D2")
     source = source.expanduser().resolve(strict=True)
     if order in CHAIN_ARMS:
@@ -1011,9 +1033,13 @@ def restore(
             checked_output(source, "E.prompt.txt").encode()
         ).hexdigest()
         require(e_digest == prior_review.get("prompt_sha256"), "E 提示词摘要不符")
-    reuse_chain = order == "E2" or (order in ("D3", "E") and meta.get("order") == order)
+    reuse_chain = order == "E2" or (
+        order in ("D3", "E", "E3") and meta.get("order") == order
+    )
     if order in DISPATCH_ARMS:
-        budget = budget or dispatch.Budget()
+        budget = budget or (
+            evidence_plan.DEFAULTS if order == "E3" else dispatch.Budget()
+        )
     if order in CHAIN_ARMS:
         require(
             meta.get("model") == model and meta.get("effort") == "medium",
@@ -1112,7 +1138,7 @@ def restore(
         )
         if reuse_chain:
             names.append("D2.answer.txt")
-            if order == "E2":
+            if order in ("E2", "E3"):
                 names.append("dispatch.json")
     if reuse_chain:
         stage = "DS_dispatch" if order in DISPATCH_ARMS else "DS_chain"
@@ -1146,7 +1172,7 @@ def restore(
             print("原问题已冻结，正式运行将新增一次 Windows DSH 补证", flush=True)
         else:
             print("重新校验已保存的 ds-review.json，不调用 DSH", flush=True)
-    if order == "E" and not reuse_chain:
+    if order in ("E", "E3") and not reuse_chain:
         answer = checked_output(source, "D2.answer.txt")
         (out / "D2.answer.txt").write_text(answer, encoding="utf8")
         hashes["D2.answer.txt"] = hashlib.sha256(answer.encode()).hexdigest()
@@ -1213,7 +1239,7 @@ def main():
         "--from-ds",
         type=Path,
         metavar="DIR",
-        help="配合 --run 复用 DS，D3 或 E 从 latest-D2 或指定 D2 补证并复核各一次，E2 从 latest-E 或指定 E 目录只复审一次",
+        help="配合 --run 复用 DS，D3、E 或 E3 从 latest-D2 或指定 D2 补证并复核各一次，E2 从 latest-E 或指定 E 目录只复审一次",
     )
     mode.add_argument("--check", action="store_true", help="检查环境，不调用模型")
     mode.add_argument(
@@ -1242,33 +1268,37 @@ def main():
     parser.add_argument(
         "--ds-tool-limit",
         type=int,
-        help=f"E 显式设置工具次数门槛，默认超过 {dispatch.Budget.tools} 次仅警告",
+        help=f"E/E3 工具次数门槛，默认 {dispatch.Budget.tools}/{evidence_plan.DEFAULTS.tools} 仅警告",
     )
     parser.add_argument(
         "--ds-token-limit",
         type=int,
-        help=f"E 显式设置 DS 已观测 token 门槛，默认超过 {dispatch.Budget.tokens} 仅警告",
+        help=f"E/E3 DS token 门槛，默认 {dispatch.Budget.tokens}/{evidence_plan.DEFAULTS.tokens} 仅警告",
     )
-    parser.add_argument("--delta-chars", type=int, help="E 增量字符上限，默认 6000")
     parser.add_argument(
-        "--strict-usage", action="store_true", help="E 缺失总量时停止复审"
+        "--delta-chars", type=int, help="E/E3 增量字符上限，默认 6000/7000"
+    )
+    parser.add_argument(
+        "--strict-usage", action="store_true", help="E/E3 缺失总量时停止复审"
     )
     args = parser.parse_args()
     limits = (args.ds_tool_limit, args.ds_token_limit, args.delta_chars)
     if any(v is not None and v <= 0 for v in limits):
         parser.error("预算必须为正")
-    if args.order != "E" and (any(limits) or args.strict_usage):
-        parser.error("预算选项仅用于 E")
+    if args.order not in ("E", "E3") and (any(limits) or args.strict_usage):
+        parser.error("预算选项仅用于 E 或 E3")
+    defaults = evidence_plan.DEFAULTS if args.order == "E3" else dispatch.Budget()
     budget = (
         dispatch.Budget(
-            args.ds_tool_limit or dispatch.Budget.tools,
-            args.ds_token_limit or dispatch.Budget.tokens,
-            args.delta_chars or dispatch.Budget.delta,
+            args.ds_tool_limit or defaults.tools,
+            args.ds_token_limit or defaults.tokens,
+            args.delta_chars or defaults.delta,
+            prompt=defaults.prompt,
             strict=args.strict_usage,
             enforce_tools=args.ds_tool_limit is not None,
             enforce_tokens=args.ds_token_limit is not None,
         )
-        if args.order == "E"
+        if args.order in ("E", "E3")
         else None
     )
     if args.supplement_review and not (args.run and args.from_ds and args.order == "D"):
@@ -1278,14 +1308,15 @@ def main():
     if Path("latest-D2") in (args.from_ds, args.validate_only) and args.order not in (
         "D3",
         "E",
+        "E3",
     ):
-        parser.error("latest-D2 只用于 --order D3 或 E")
+        parser.error("latest-D2 只用于 --order D3、E 或 E3")
     if Path("latest-E") in (args.from_ds, args.validate_only) and args.order != "E2":
         parser.error("latest-E 只用于 --order E2")
     if args.from_ds and not args.run:
         parser.error("--from-ds 必须与 --run 一起使用")
     if args.order in CLOSED_ARMS and not (args.from_ds or args.validate_only):
-        parser.error("单独 D、D2、D3、E 或 E2 组需要 --from-ds 或 --validate-only")
+        parser.error("单独 D、D2、D3、E、E2 或 E3 组需要 --from-ds 或 --validate-only")
     if args.diagnose:
         for path in args.diagnose:
             print(

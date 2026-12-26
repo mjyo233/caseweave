@@ -47,6 +47,14 @@ elif what=="powershell.exe":
             src=next(p for p in sorted(path.rglob("*.c")) if p.read_text().startswith('#include'))
             plan={"refs":[dict(file=src.relative_to(path).as_posix(),start=1,end=1,anchor="#include",tasks=[2])],
                   "unresolved":[1],"checks":[]}
+            if '"paths"' in (path.parent/"job.txt").read_text():
+                plan["refs"][0].pop("tasks")
+                del plan["unresolved"]
+                plan["paths"]=[dict(task=n,steps=[[1,"what is required","contract"],[25,"where used","reference"]],counter=[[1],"alternative"],gap=None if n==1 else ["external","need a measurement"]) for n in (1,2)]
+                if fault=="search":plan["paths"][1]["gap"][0]="search"
+                if fault=="missing_path":plan["paths"].pop()
+                if fault=="wrong_ref":plan["paths"][0]["steps"][0][0]=26
+                if fault=="bad_anchor":plan["refs"][0]["anchor"]="does not exist"
             if fault=="empty":plan.update(refs=[],unresolved=[1,2])
             if fault=="uncovered":plan["unresolved"]=[]
             if fault=="tamper":(path/"dispatch.json").write_text("{}")
@@ -200,6 +208,131 @@ class Nova(unittest.TestCase):
         (self.root / "calls").unlink()
         (self.root / "powershell.exe").unlink()
         return next(self.root.rglob("E.prompt.txt")).parent
+
+    def test_e3_only(self):
+        src = self.initial()
+        self.replay("--validate-only", "latest-D2", "--order", "E3")
+        self.assertFalse((self.root / "dispatches").exists())
+        self.replay("--run", "--from-ds", "latest-D2", "--order", "E3")
+        dst = next(self.root.rglob("E3.prompt.txt")).parent
+        packet = json.loads(
+            next(
+                l
+                for l in (dst / "E3.prompt.txt").read_text().splitlines()
+                if l.startswith('{"pivots"')
+            )
+        )
+        self.assertEqual(len(packet["prior_sources"]), 24)
+        self.assertEqual(packet["delta"]["links"], {"E25": [1, 2]})
+        self.assertEqual(packet["delta"]["unresolved"], [2])
+        self.assertEqual(
+            packet["tasks"],
+            [
+                dict(id=i, **row)
+                for i, row in enumerate(
+                    json.loads((src / "D2.answer.txt").read_text())["followups"], 1
+                )
+            ],
+        )
+        self.assertTrue(json.loads((dst / "acceptance.json").read_text())["eligible"])
+        metrics = json.loads((dst / "comparison.json").read_text())
+        self.assertEqual(
+            (metrics["incremental_tokens"], metrics["review_total"]), (187, 220)
+        )
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+        self.assertEqual((self.root / "dispatches").read_text(), "1")
+        self.replay("--validate-only", dst, "--order", "E3")
+        (dst / "dispatch.json").write_text("[]")
+        self.replay("--run", "--from-ds", dst, "--order", "E3", ok=False)
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+
+    def test_e3_pause_and_resume(self):
+        src = self.initial()
+        self.replay(
+            "--run",
+            "--from-ds",
+            src,
+            "--order",
+            "E3",
+            "--ds-token-limit",
+            "70",
+            ok=False,
+        )
+        self.assertFalse((self.root / "calls").exists())
+        (self.root / "powershell.exe").unlink()
+        paused = next(self.root.rglob("ds-chain.json")).parent
+        self.replay("--run", "--from-ds", paused, "--order", "E3")
+        dst = next(self.root.rglob("E3.prompt.txt")).parent
+        self.assertEqual(
+            json.loads((dst / "comparison.json").read_text())["incremental_tokens"], 110
+        )
+        self.assertEqual((self.root / "dispatches").read_text(), "1")
+
+    def test_e3_stop_before_review(self):
+        from unittest.mock import patch
+
+        src = self.initial()
+        for fault in ("search", "missing_path", "wrong_ref", "bad_anchor"):
+            with patch.dict(os.environ, FAULT=fault):
+                self.replay("--run", "--from-ds", src, "--order", "E3", ok=False)
+        self.replay(
+            "--run", "--from-ds", src, "--order", "E3", "--delta-chars", "50", ok=False
+        )
+        self.replay("--run", "--order", "E3", ok=False)
+        record = json.loads(next(self.root.rglob("acceptance.json")).read_text())
+        self.assertEqual(record["pending_search"], [2])
+        self.assertFalse(record["eligible"])
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_e3_non_code_paths(self):
+        from copy import deepcopy
+
+        raw = dict(
+            refs=[dict(file="sample.csv", start=1, end=1, anchor="rows")],
+            paths=[
+                dict(
+                    task=1,
+                    steps=[[1, "units?", "ms"], [3, "elapsed?", "difference"]],
+                    counter=[[1], "check units"],
+                    gap=None,
+                )
+            ],
+            checks=[
+                dict(
+                    task=1,
+                    expr=["sub", [3, 1, "10"], [1, 1, "4"]],
+                    basis=1,
+                    meaning="subtract timestamps in ms",
+                )
+            ],
+        )
+
+        def parse(obj):
+            return runner.evidence_plan.prepare(obj, [dict(id=1)], 2)
+
+        self.assertEqual(parse(raw)["refs"][0]["tasks"], [1])
+        for field, value in [
+            ("basis", 2),
+            ("meaning", ""),
+            ("expr", ["sub", [2, 1, "10"], [1, 1, "4"]]),
+        ]:
+            bad = deepcopy(raw)
+            bad["checks"][0][field] = value
+            with self.assertRaises(ValueError):
+                parse(bad)
+        for field, value in [
+            ("task", True),
+            ("counter", [[], "unchecked"]),
+            ("steps", [[3, "why", "a"], [3, "what", "b"]]),
+            ("gap", ["other", "missing"]),
+        ]:
+            bad = deepcopy(raw)
+            bad["paths"][0][field] = value
+            with self.assertRaises(ValueError):
+                parse(bad)
+        raw["refs"].append(dict(raw["refs"][0]))
+        with self.assertRaises(ValueError):
+            parse(raw)
 
     def test_e2_only(self):
         src = self.finished_e()
@@ -856,6 +989,7 @@ class Nova(unittest.TestCase):
             or "D3" in args
             or "E" in args
             or "E2" in args
+            or "E3" in args
             else "CAB",
         )
         result = subprocess.run(

@@ -93,6 +93,27 @@ python3 benchmarks/nova --from-ds latest-E --order E2 --model gpt-6-astra --run
 
 对照 E2.prompt.txt、E2.answer.txt 和 review.json。comparison.json 的 incremental_tokens 只计 E2，review_total 合计 D2 初审和 E2 复审，旧 E 复审不重复计费或纳入该分支。E 与 E2 共享初审和补证，适合比较旧证据覆盖范围对复审的影响。
 
+### E3 · 拆解初审任务，验收证据链后复审
+
+仅供实验分支使用。沿用 E2 的完整原始引用，重新调查 D2 的 followups。使用已完成的 D2 目录或 latest-D2，模型与推理强度必须与 D2 相同。不读 E/E2 的答案或补证。新调查需 WSL 互操作和 Windows DSH，appendWindowsPath 可为 false。
+
+```bash
+# 只校验 D2 基线和任务，不发起调查
+python3 benchmarks/nova --validate-only latest-D2 --order E3 --model gpt-6-astra
+# 授权一轮 Windows DSH，验收通过后一次 WSL Codex 封闭复审
+python3 benchmarks/nova --from-ds latest-D2 --order E3 --model gpt-6-astra --run
+```
+
+1. 核对 D2 提示词摘要。旧版没有答案摘要时，从可信目录导入并冻结初审答案。把 1–3 项原有目标、理由与停止条件按原顺序写入 dispatch.json。DS 只拿到任务、旧引用索引和干净的工程，按 chain-job.txt 在同一轮拆解、检索和自查。
+2. ds-chain.json 的 paths 按任务编号组织，每项用 2–8 个有序子问题说明来源、变换、适用条件和使用关系。每步关联原文，至少两段不同依据。counter 记录反例或替代解释的核查结果。无缺口的任务必须含新增路径证据和反证引用。每个新增引用都要能追溯到任务。
+3. 未决项用 gap 区分。search 表示仍可从现有材料查证，暂停复审。external 表示还需采样、外部资料或实际实验，保留为未决后可以送审。禁止在补证中执行实验。DS 必须说明仍缺什么及最小验证办法。无新增路径证据时停止。
+4. paths-v1 支持 1–12 段新增原文、0–8 项二元表达式。每项计算需给出公式依据和字段含义，操作数和公式引用必须属于对应任务。程序核对原文、行号、数值与计算，并从路径推导引用关系。关联是否成立、数字语义是否正确、缺口分类是否可信仍由复审者判断。
+5. 验收记录见 acceptance.json，输入或格式失败查 chain-error.json。E3.prompt.txt 包含 D2 原始引用、初审意见、关键问题、调度任务、补证路径和计算。E3.answer.txt 给出本轮判断。无自动重试或递归。只比较相同来源的结果，E3 同时改变调查预算、材料上限及调查方法。
+
+DS 默认目标为 120 次工具调用、150 万已观测 token，提前满足停止条件即可结束。默认超出仅警告，显式 --ds-tool-limit 和 --ds-token-limit 分别设置补证结束后的复审门槛，无法实时中断 DSH。没有总量样本时停止，--strict-usage 要求总量完整。--delta-chars 默认 7000，完整提示词上限 16000 字符，超限不截断。
+
+已有完整补证时，可把命令中的 latest-D2 换为该 E3 结果目录。先 --validate-only 校验，再按需 --run 仅复审。未修复的 search 缺口仍会阻止复审。重新指定 D2 会发起新调查。comparison.json 的 incremental_tokens 只计本次新增调用，review_total 合计 D2 初审和 E3 复审。用量不完整时对应合计保留 null。
+
 ### 用旧调查补生成关键问题
 
 如果原目录还没有 ds-review.json，可明确授权一次 Windows DSH 补生成和一次 WSL Codex D。需要 Windows 互操作和原来的 DSH 登录配置。已有合格清单时请使用上方单独 D 的命令。

@@ -43,6 +43,20 @@ checks 必须提供 1–8 个能区分解释的独立核算，优先复算旧报
 """
 
 
+def contains_integer(line, value):
+    """Recognize addition without treating a negative number or exponent as unsigned."""
+    literal = re.escape(value) + r"(?:[uU](?:[lL]{1,2})?|[lL]{1,2}[uU]?)?(?![\w.])"
+    for m in re.finditer(r"(?<![\w.])" + literal, line):
+        prefix = line[: m.start()]
+        if not prefix.endswith(("+", "-")):
+            return True
+        # Keep the existing exclusion for minus. Require an operand before
+        # plus so that e.g. 1e+12 does not supply a standalone 12.
+        if re.search(r"(?:(?<![\w.])(?:[A-Za-z_]\w*|[0-9]+)|[)\]])\s*\+$", prefix):
+            return True
+    return False
+
+
 def expression(expr, lines, clean, manifest, depth=0):
     require(isinstance(expr, list) and len(expr) in (2, 3), "计算格式错误")
     op = expr[0]
@@ -59,12 +73,7 @@ def expression(expr, lines, clean, manifest, depth=0):
             "数字来源或格式无效",
         )
         require(
-            re.search(
-                r"(?<![\w.+-])"
-                + re.escape(value)
-                + r"(?:[uU](?:[lL]{1,2})?|[lL]{1,2}[uU]?)?(?![\w.])",
-                lines[op, n],
-            ),
+            contains_integer(lines[op, n], value),
             f"E{op} 第 {n} 行没有完整数字 {value}",
         )
         return int(value, 16 if value.lower().startswith("0x") else 10)

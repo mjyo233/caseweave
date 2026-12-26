@@ -284,6 +284,41 @@ class Nova(unittest.TestCase):
         self.assertFalse(record["eligible"])
         self.assertFalse((self.root / "calls").exists())
 
+    def test_e3_counter_scope(self):
+        path = dict(
+            task=1,
+            steps=[[1, "source", "a"], [25, "sink", "b"]],
+            counter=[list(range(1, 19)), "alternatives"],
+            gap=None,
+        )
+        raw = dict(
+            refs=[dict(file="sample", start=1, end=1, anchor="test")],
+            paths=[path],
+            checks=[],
+        )
+
+        def parse():
+            return runner.evidence_plan.prepare(raw, [dict(id=1)], 24)
+
+        self.assertEqual(parse()["unresolved"], [])
+        for ids in ([1, 1], [1, 26], [0], [True], [[]]):
+            path["counter"] = [ids, "check"]
+            with self.assertRaisesRegex(ValueError, "任务 1 counter"):
+                parse()
+        path["counter"] = [[1], "x" * 121]
+        with self.assertRaisesRegex(ValueError, "120"):
+            parse()
+
+    def test_integer_after_addition(self):
+        match = runner.chain.contains_integer
+        for line in ("offset+0x15", "(base)+0x15UL", "v[1]+0x15", "mask = 0x15;"):
+            self.assertTrue(match(line, "0x15"))
+        for line in ("a0x15", "x+0x150", "x+0x15foo", "x=-0x15", "x=+0x15"):
+            self.assertFalse(match(line, "0x15"))
+        for line in ("1e+12", "1.0E+12", "0x1p+12", "v=-12", "v=12.3", "v=.12"):
+            self.assertFalse(match(line, "12"))
+        self.assertTrue(match("age+12", "12"))
+
     def test_e3_non_code_paths(self):
         from copy import deepcopy
 

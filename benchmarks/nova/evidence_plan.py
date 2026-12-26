@@ -25,7 +25,7 @@ def job(budget):
 refs 为新增原文，1–12 段，每段 1–50 行，至少一行未引用，anchor 同一行连续 4–100 字符。路径用 /。
 原证据按 ds-refs.json 从 1 起编号，新增按 refs 顺序续号。所有证据号均用整数。不要重复旧片段。
 paths 每个任务恰好一项，task 用 dispatch.json 的 id。steps 按依赖顺序给 2–8 步，每步 [证据号,子问题,发现及与前步的关系]，
-至少两个不同证据号。每个新增号都须用于某条路径或反例。counter 为 [引用号数组,反证核查说明]。
+至少两个不同证据号。每个新增号都须用于某条路径或反例。counter 为 [引用号数组,反证核查说明]。编号不重复，范围为本次全部新旧证据。
 gap 仅可为 null（有新证据、反例引用且无缺口），或 ["external","缺口及最小验证"]，或 ["search","尚可静态调查的缺口"]。
 search 会暂停高级复审。未找到反证依据时 counter 可用空数组，但须写明查过什么并报告 gap。
 checks 可空，最多 8 项。每项 {{"task":1,"expr":["sub",[1,12,"45"],[2,8,"17"]],"basis":1,"meaning":"操作数含义及公式为何适用"}}。
@@ -100,12 +100,18 @@ def prepare(raw, tasks, old_count):
         require(
             isinstance(counter, list)
             and len(counter) == 2
-            and isinstance(counter[0], list)
-            and len(counter[0]) <= 8
-            and all(valid(i) for i in counter[0])
-            and note(counter[1]),
-            f"任务 {t} 缺反证核查",
+            and isinstance(counter[0], list),
+            f"任务 {t} counter 须为 [引用号数组,反证核查说明]",
         )
+        for pos, ref in enumerate(counter[0], 1):
+            require(
+                valid(ref),
+                f"任务 {t} counter 第 {pos} 个引用无效，应为 1–{old_count + len(refs)} 的整数",
+            )
+        require(
+            len(set(counter[0])) == len(counter[0]), f"任务 {t} counter 存在重复引用"
+        )
+        require(note(counter[1]), f"任务 {t} counter 说明须为非空文本，最多 120 字符")
         added = ids.intersection(links)
         fresh |= bool(added)
         if gap is None:

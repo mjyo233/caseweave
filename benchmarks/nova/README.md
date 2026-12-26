@@ -21,6 +21,18 @@ python3 benchmarks/nova --from-ds "$DIR" --order D --run
 python3 benchmarks/nova --order BCDA --run
 ```
 
+### 用旧调查补生成关键问题
+
+如果原目录还没有 ds-review.json，可明确授权一次 Windows DSH 补生成和一次 WSL Codex D。需要 Windows 互操作和原来的 DSH 登录配置。已有合格清单时请使用上方单独 D 的命令。
+
+```bash
+python3 benchmarks/nova --from-ds "$DIR" --order D --supplement-review --run
+```
+
+程序先验证原工程和引用，再在临时工作区提供题干、旧报告、引用清单、带行号的引用原文。DSH 只补写 ds-review.json。不会复制完整工程和历史答案给 DSH。工作区隔离不等于安全沙箱。缺失、篡改、校验错误均会停止，不自动重试。只有 pivots-v1 校验成功才启动 D。旧结果不改动。若 D 失败但清单已通过，改用新结果目录和普通 --order D 恢复，无需再次补生成。
+
+usage.json 分开记录历史 DS、补生成 DS_review 和 D。comparison.json 中 incremental_tokens 统计本次新增用量，包括当次补生成和 D，缺失则为 null。codex_total 仅计高级模型。review.json 中 origin=supplement 表示旧调查后补，protocol=pivots-v1。它和同轮生成问题的四组试验使用相同的复核逻辑，但调查环境和调用次数不同，应分开报告。
+
 完整四组允许任意排列。单独 D 必须复用已有调查。带 D 的旧结果再次恢复时显式指定顺序。新调查需要第三个文件 ds-review.json。旧调查缺少此文件时使用固定问题。review.json 标注协议。D 单跑不会混入旧 A/B/C 费用或计算跨批次差值。usage.json 含各组 prompt_chars 和 retrieval 统计。四组同跑可查看 D_vs_A、D_vs_B、D_vs_C。D 不会自动补证或重跑。以下三组说明指默认模式。
 
 ## 复用已完成的 DS 调查

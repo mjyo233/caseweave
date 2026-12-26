@@ -33,6 +33,19 @@ elif what=="powershell.exe":
     else:
         assert 'workspace-write' in script and 'auth-overlay.yml' in script
         path=next(home.glob('nova-*/testbed'))
+        if (path/"evidence.json").exists():
+            assert {p.name for p in path.iterdir()}=={"ISSUE.md","evidence.json","ds-refs.json","ds-report.md"}
+            assert "只补生成" in (path.parent/"job.txt").read_text()
+            assert "第三个文件" not in (path.parent/"job.txt").read_text()
+            assert "Nova" in json.loads((path/"evidence.json").read_text())[0]["lines"]["1"]
+            with (home/"supplements").open("a") as marker: marker.write("1")
+            emit(type="status",phase="step_end",usage=dict(totalTokens=45))
+            fault=os.getenv("FAULT")
+            if fault=="error":sys.exit(1)
+            if fault=="modify":(path/"ds-report.md").write_text("tampered")
+            plan={"pivots":[{"question":"测试前提","if_false":"排除","refs":[1]}],"checks":[]}
+            if fault!="missing":(path/"ds-review.json").write_text(json.dumps({} if fault=="bad_plan" else plan))
+            sys.exit()
         (path/'ds-report.md').write_text("DO_NOT_LEAK_123")
         refs=[dict(file='ISSUE.md',start=1,end=1,anchor="Nova")]
         if os.getenv('FAULT')=='refs':refs[0]['file']='ds-report.md'
@@ -80,6 +93,66 @@ elif what=="codex":
 
 
 class Nova(unittest.TestCase):
+    def test_supplement(self):
+        src = self.legacy()
+        (src / "A.answer.txt").write_text("forbidden")
+        before = {p: p.read_bytes() for p in src.iterdir() if p.is_file()}
+        self.replay("--run", "--from-ds", src, "--order", "D", "--supplement-review")
+        self.assertEqual(
+            before, {p: p.read_bytes() for p in src.iterdir() if p.is_file()}
+        )
+        out = next(self.root.rglob("comparison.json")).parent
+        self.assertEqual(
+            json.loads((out / "review.json").read_text())["protocol"], "pivots-v1"
+        )
+        stats = json.loads((out / "usage.json").read_text())
+        self.assertEqual(list(stats), ["DS", "DS_review", "D"])
+        self.assertEqual(stats["DS_review"]["total"], 45)
+        metrics = json.loads((out / "comparison.json").read_text())
+        self.assertEqual(metrics["incremental_tokens"], 155)
+        self.assertIsNone(metrics["experiment_total"])
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+        self.assertEqual((self.root / "supplements").read_text(), "1")
+        self.replay(
+            "--run", "--from-ds", out, "--order", "D", "--supplement-review", ok=False
+        )
+        self.replay("--validate-only", out, "--order", "D")
+        self.assertEqual((self.root / "supplements").read_text(), "1")
+
+    def test_block_bad_supplement(self):
+        from unittest.mock import patch
+
+        src = self.legacy()
+        for fault in ["modify", "bad_plan", "missing", "error"]:
+            with patch.dict(os.environ, FAULT=fault):
+                self.replay(
+                    "--run",
+                    "--from-ds",
+                    src,
+                    "--order",
+                    "D",
+                    "--supplement-review",
+                    ok=False,
+                )
+        self.assertFalse((self.root / "calls").exists())
+        for usage in (self.root / ".local").rglob("usage.json"):
+            stats = json.loads(usage.read_text())
+            self.assertEqual(stats["DS"]["status"], "ok")
+            self.assertIn(stats["DS_review"]["status"], ["invalid-evidence", "failed"])
+
+    def test_supplement_requires_explicit_d(self):
+        src = self.legacy()
+        self.replay("--run", "--from-ds", src, "--supplement-review", ok=False)
+        self.replay(
+            "--run", "--from-ds", src, "--order", "CAB", "--supplement-review", ok=False
+        )
+        (src / "ds-refs.json").write_text("[]")
+        self.replay(
+            "--run", "--from-ds", src, "--order", "D", "--supplement-review", ok=False
+        )
+        self.assertFalse((self.root / "supplements").exists())
+        self.assertFalse((self.root / "calls").exists())
+
     def test_d_legacy(self):
         from unittest.mock import patch
 

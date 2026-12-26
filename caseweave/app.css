@@ -64,3 +64,4 @@ h1{font-size:21px}
 .filters{flex-wrap:wrap}
 .filters>*{flex-basis:125px}
 }
+label[hidden]{display:none}

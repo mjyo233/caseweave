@@ -160,7 +160,8 @@ class StdioTests(unittest.IsolatedAsyncioTestCase):
                 await client.initialize()
                 tools=await client.list_tools()
                 self.assertEqual({t.name for t in tools.tools},
-                                 {"submit_review","review_result","record_finding","record_verification"})
+                                 {"submit_review","review_result","record_finding","record_verification","record_evidence","record_claim",
+                                  "get_case_state","prepare_handoff","get_followups","answer_followup"})
                 base=dict(workspace=str(root),issue="A",question="Q",sources=[])
                 f=await client.call_tool("record_finding",dict(**base,finding="F"))
                 self.assertFalse(f.isError, f)
@@ -171,3 +172,24 @@ class StdioTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(view.structuredContent["status"],"pending")
                 self.assertIn("F",book.detail(key)["prompt"])
                 self.assertEqual(book.overview()["budget"]["held"],0)
+                (root/"trial.txt").write_text("trial observed\n")
+                async def call(name, **args):
+                    result = await client.call_tool(name,args)
+                    self.assertFalse(result.isError,result)
+                    return result.structuredContent
+                e = await call("record_evidence",issue="A",sources=[
+                    dict(file="trial.txt",start=1,end=1,anchor="trial")])
+                h = await call("record_claim",issue="A",kind="hypothesis",
+                               statement="private guess",dependencies=[e["ticket"]])
+                review = await call("prepare_handoff",issue="A",profile="blind",question="why?",
+                                    inputs=[h["ticket"]],impact="private guess")
+                ticket=review["ticket"]
+                self.assertNotIn("private guess",book.detail(ticket)["prompt"])
+                book.decide(ticket,"claude",50)
+                book.finish(ticket,'{"answer":"test","followups":[{"task":"verify","reason":"scope","stop":"done"}]}')
+                tasks=await call("get_followups",ticket=ticket)
+                self.assertEqual(tasks["tasks"][0]["number"],1)
+                await call("answer_followup",ticket=ticket,number=1,
+                           observation="checked",evidence=[e["ticket"]])
+                state=await call("get_case_state",issue="A")
+                self.assertEqual(state["records"][-1]["kind"],"observation")

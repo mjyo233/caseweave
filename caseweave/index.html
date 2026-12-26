@@ -26,6 +26,13 @@
 </label>
 <label>问题编号<input id="di" required placeholder="PILOT-24">
 </label></div>
+<label>交接方式<select id="profile">
+<option value="targeted">Targeted · 定向审查</option>
+<option value="blind">Blind · 独立判断</option>
+<option value="continue">Continue · 增量复核</option>
+<option value="">兼容模式 · 原分支全文</option></select></label>
+<div id="guidance"></div>
+<label id="baseLabel" hidden>上次复核<select id="base"></select></label>
 <label>任务<select id="dm"></select>
 </label>
 <label>希望解决的关键问题<textarea id="dq" rows="3" required maxlength="2500"></textarea>

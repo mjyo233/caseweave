@@ -5,6 +5,22 @@ if(location.hash){sessionStorage.cw=token;history.replaceState(null,'','/')}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const usd=n=>'$'+(n/100).toFixed(2);
 const states={pending:"待审批",running:"运行中",done:"已完成",failed:"失败",rejected:"已退回"};
+const kinds={evidence:"原文",observation:"观察",derivation:"推导",hypothesis:"假设",blind:"独立判断",targeted:"定向审查",continue:"增量复核"};
+function audit(r){
+ const m=r.packet;
+ if(!m.kind)return '';
+ const links=ids=>ids.map(link).join(' ');
+ const ids=JSON.parse(r.inputs);
+ return '<div class="panel"><b>'+kinds[m.kind]+'</b> · '+
+ (m.history?'引用 '+m.snapshots+' 组原文，新增 '+m.included.length+' 项 · '+r.prompt.length+' 字符'+
+ (m.base?'<br>上次复核 '+link(m.base):'')+
+ (m.kind==='blind'?'<p>仅发送问题与原文。请检查提问、文件名和选材有无暗示。临时目录不提供强隔离。</p>':'')+
+ (r.status==='done'&&!m.answer?'<p>答复格式异常，未生成任务，请核查原文。</p>':''):
+ (m.kind==='evidence'?'已匹配原文，未核实语义':'待核实 · 依据 '+links(ids.filter(id=>!m.counter.includes(id)))+
+ (m.counter.length?'<br>反证 '+links(m.counter):'')+(m.assumptions?'<br>前提 '+esc(m.assumptions):'')+
+ (m.task?'<br>答复 '+link(m.task[0])+' Q'+m.task[1]:'')))+
+ r.followups.map(t=>'<h3>Q'+t.number+' · '+esc(t.task)+'</h3>'+esc(t.reason)+'<br>停止条件 '+esc(t.stop)+'<br>'+(t.result?link(t.result):'等待 DS 补证')).join('')+'</div>';
+}
 const modes={investigate:"定向研究",plan:"问题拆解",diagnose:"故障诊断",challenge:"独立质疑",decide:"方案决策",synthesize:"综合分支"};
 const options=obj=>Object.entries(obj).map(([k,v])=>'<option value="'+esc(k)+'">'+esc(v)+'</option>').join('');
 const tag=s=>'<span class="tag '+esc(s)+'">'+states[s]+'</span>';
@@ -42,7 +58,7 @@ function content(r){
  if(tab===2)return r.events.map(e=>'<h3>'+esc(e.actor)+' · '+esc(e.action)+'</h3><time>'+esc(e.at)+'</time>'+block(e.body)).join('')+'<p class="mono">ticket '+r.id+'<br>session '+esc(r.session||'—')+'</p>'+(r.usage?block(r.usage):'');
  const ids=JSON.parse(r.inputs);
  return (r.impact?'<h3>对决策的影响</h3><div class="panel">'+esc(r.impact)+'</div>':'')+
- (ids.length?'<h3>引用分支 · '+ids.length+'</h3><div class="row">'+ids.map(link).join('')+'</div><details><summary>查看提交时的完整分支快照</summary>'+block(r.prompt)+'</details>':'')+
+ (ids.length?'<h3>引用分支 · '+ids.length+'</h3><div class="row">'+ids.map(link).join('')+'</div><details><summary>查看本轮实际请求快照</summary>'+block(r.prompt)+'</details>':'')+
  (r.parent?'<h3>续接会话</h3>'+link(r.parent):'')+
  (r.evidence?'<h3>原文快照</h3>'+block(r.evidence):'')+
  (r.reply?'<h3>'+(r.status==='rejected'?'退回原因':'结果与记录')+'</h3>'+block(r.reply):'')+
@@ -55,7 +71,7 @@ function render(){
  let pending=r.status==='pending';
  let pay=['failed','done'].includes(r.status)&&r.engine!=='DSH'&&r.actual==null;
  d.innerHTML='<div class="line"><div class="row"><b>'+esc(r.project)+' / '+esc(r.issue)+'</b><span class="tag">'+modes[r.mode]+'</span>'+tag(r.status)+'</div><div class="row"><button id="copy">复制票号</button><button id="export">导出 JSON ↓</button></div></div><h1>'+esc(r.question)+'</h1><div class="mono">'+esc(r.created.replace('T',' '))+' · '+r.id.slice(0,8)+' · '+esc(r.engine||'未调用')+' '+esc(r.model)+'</div>'+
- '<div class="tabs">'+['证据与结果','请求全文','审计记录 · '+r.events.length].map((x,i)=>'<button class="'+(i===tab?'active':'')+'" data-tab="'+i+'">'+x+'</button>').join('')+'</div><div id="content">'+content(r)+'</div><div class="decision">'+
+ audit(r)+'<div class="tabs">'+['证据与结果','请求全文','审计记录 · '+r.events.length].map((x,i)=>'<button class="'+(i===tab?'active':'')+'" data-tab="'+i+'">'+x+'</button>').join('')+'</div><div id="content">'+content(r)+'</div><div class="decision">'+
  (pending?'<h2>本次咨询</h2><div class="filters"><label>客户端<select id="engine">'+options(r.original?{[r.original]:r.original}:{codex:"Codex",claude:"Claude Code"})+'</select></label><label>模型 ID<input id="model" placeholder="使用 CLI 默认模型"></label><label>预留美元<input id="money" type="number" min="0.01" step="0.01" value="3.00"></label></div><label><input type="checkbox" id="scope" '+(r.parent?'checked disabled':'')+'> 在项目目录运行，可继续读取源码和文件</label><div class="mono">'+esc(r.root)+'</div><p>默认使用临时目录。CLI 可能加载本机配置与上下文。预留金额不等于供应商硬限额。</p>':
  (pay?'<label>本次实际费用（美元，按账单登记）<input type="number" min="0" step="0.01" id="money" placeholder="0.00"></label>':
  r.actual!=null?'<p>已登记 '+usd(r.actual)+'</p>':r.status==='running'?'<p>正在等待 CLI 返回，页面会自动更新。</p>':''))+
@@ -65,6 +81,7 @@ function render(){
  $('export').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));a.download=r.project+'-'+r.issue+'-'+r.id.slice(0,8)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)};
  $('noteBtn').onclick=()=>act('note');
  if(pending){
+ if(r.packet.kind==='blind')$('scope').disabled=true;
  $('reject').onclick=()=>act('reject');
  $('run').onclick=()=>{let engine=$('engine').value;if(confirm((book.demo?'离线模拟':'真实调用')+' · '+engine+' · '+($('model').value||'默认模型')+'\n'+r.project+' / '+r.issue+' · '+($('scope').checked?'项目目录':'临时目录')+'\n预留 $'+$('money').value+'。确认已检查请求全文和数据授权？'))act(engine)}
  }
@@ -84,11 +101,22 @@ async function act(action){
 let parentID='';
 function branches(){
  let rows=book.rows.filter(r=>r.project===$('dp').value&&r.issue===$('di').value&&r.status==='done');
- $('branches').innerHTML=parentID?'<p>已选择原工作区会话。仅补充新问题和新材料。</p>':rows.map(r=>'<label><input type="checkbox" value="'+r.id+'" '+(r.id===cur?.id?'checked':'')+'> '+esc(r.summary)+'</label>').join('')
+ const profile=$('profile').value;
+ const delta=profile==='continue';
+ $('baseLabel').hidden=!delta;
+ $('base').disabled=!!parentID;
+ $('base').required=delta;
+ $('base').innerHTML=options(Object.fromEntries(rows.filter(r=>['claude','codex'].includes(r.engine)).map(r=>[r.id,r.summary+' · '+r.id.slice(0,8)])));
+ if(parentID){$('base').value=parentID;$('guidance').textContent='沿用工作区会话，仅选择新增记录。'}
+ else if(delta&&rows.some(r=>r.id===cur?.id&&['codex','claude'].includes(r.engine)))$('base').value=cur.id;
+ $('guidance').textContent=({blind:'请用中性问题。仅发送所选分支的原文，旧分支不递归。',targeted:'选择要审查的目标。会附带结构化依赖、前提和反证。',continue:'自动带入已回复的补证。仅选择新增记录。新会话包含上次问题和答复。'})[profile]||'发送所选分支的意见和证据。';
+ $('branches').innerHTML=rows.filter(r=>r.id!==parentID).map(r=>'<label><input type="checkbox" value="'+r.id+'" '+(!delta&&r.id===cur?.id?'checked':'')+'> '+esc(r.summary)+'</label>').join('')
 }
 function draft(parent=''){
  if(!book.projects.length)return toast('请先运行 caseweave add 注册项目');
  parentID=parent;
+ $('profile').value=parent?'continue':'targeted';
+ $('profile').disabled=!!parent;
  $('dp').innerHTML=options(Object.fromEntries(book.projects.map(v=>[v,v])));
  $('dp').value=cur?.project||$('project').value||book.projects[0];$('di').value=cur?.issue||'';
  $('dp').disabled=$('di').disabled=!!parentID;
@@ -98,14 +126,14 @@ $('form').onsubmit=async e=>{
  e.preventDefault();if(busy)return;busy=true;
  try{
  let inputs=Array.from(document.querySelectorAll('#branches input:checked')).map(i=>i.value);
- let v=await api('draft',{project:$('dp').value,issue:$('di').value,mode:$('dm').value,question:$('dq').value,inputs,parent:parentID});
+ let v=await api('draft',{project:$('dp').value,issue:$('di').value,mode:$('dm').value,question:$('dq').value,inputs,parent:parentID,profile:$('profile').value,base:$('profile').value==='continue'?$('base').value:''});
  $('dialog').close();$('project').value='';$('filter').value='';await refresh();
  tab=1;
  await openItem(v.id,false)
  }finally{busy=false}
 };
 $('close').onclick=()=>$('dialog').close();$('new').onclick=()=>draft();
-$('dp').onchange=branches;$('di').oninput=branches;
+$('profile').onchange=branches;$('dp').onchange=branches;$('di').oninput=branches;
 $('project').onchange=$('filter').onchange=()=>openItem(visible()[0]?.id);
 document.onclick=e=>{
  let btn=e.target.closest('[data-id]');if(btn){openItem(btn.dataset.id);return}

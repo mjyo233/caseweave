@@ -47,17 +47,25 @@ def handler(book,token,demo):
                 key=req.get("id")
                 if action=="list":
                     return self.send(200,dict(**book.overview(),demo=demo))
-                if action=="draft":
+                if action=="draft" and req.get("profile"):
+                    project=req["project"]
+                    key=book.propose(project,str(book.root(project)),req["issue"],req["question"],[],
+                                     mode=req["mode"],inputs=req["inputs"],manual=True,
+                                     profile=req["profile"],base=req.get("base",""),parent=req.get("parent",""))
+                elif action=="draft":
                     key=book.manual(req["project"],req["issue"],req["question"],req["mode"],req["inputs"],req.get("parent",""))
                 elif action!="detail":
                     book.decide(key,action,req.get("amount",0),req.get("note",""),req.get("scope","brief"),req.get("model",""))
                     if action in ("codex","claude"):
                         if demo:
-                            book.finish(key,"[离线演示] 这是模拟答复。请对照输入检查最关键的假设，并追加验证记录。","demo-"+key if req.get("scope")=="workspace" else "","模拟调用，未使用 API")
+                            reply="[离线演示] 这是模拟答复。请对照输入检查最关键的假设，并追加验证记录。"
+                            if book.detail(key)["packet"]:
+                                reply=json.dumps(dict(answer=reply,followups=[dict(task="核对对象标识",reason="避免错误关联",stop="找到共同标识或确认缺失")]),ensure_ascii=False)
+                            book.finish(key,reply,"demo-"+key if req.get("scope")=="workspace" else "","模拟调用，未使用 API")
                         else:
                             threading.Thread(target=execute,args=(book,key),daemon=True).start()
                 self.send(200,book.detail(key))
-            except (ValueError,KeyError,TypeError) as e:
+            except (ValueError,KeyError,TypeError,AttributeError) as e:
                 self.send(400,{"error":str(e)})
     return API
 

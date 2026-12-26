@@ -1,4 +1,5 @@
 """Local single-user ledger. Amounts are integer US cents."""
+from . import handoff
 import json
 import os
 import re
@@ -61,7 +62,7 @@ def capture(root, refs):
     require(len(text)<=24000, "原文合计上限 24000 字符")
     return text
 
-class Book:
+class Book(handoff.Investigation):
     def __init__(self, home):
         self.home = Path(home).expanduser().resolve()
         self.home.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -69,6 +70,7 @@ class Book:
         require(self.limit>=0,"预算不能为负")
         self.db = self.home/"cases.sqlite3"
         with self.tx() as c:
+            handoff.install(c)
             c.execute("CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL)")
             c.execute("""CREATE TABLE IF NOT EXISTS requests (
                 id TEXT PRIMARY KEY, project TEXT, issue TEXT, question TEXT, evidence TEXT,
@@ -115,7 +117,7 @@ class Book:
         c.execute("INSERT INTO events(id,at,actor,action,body) VALUES (?,?,?,?,?)",(key,now(),actor,action,body))
 
     def propose(self,project,workspace,issue,question,refs,parent="",mode="investigate",
-                inputs=None,impact="",finding=None,manual=False):
+                inputs=None,impact="",finding=None,manual=False,profile="",base="",node=None):
         root=self.root(project)
         require(str(root)==workspace, "工作区不匹配，请检查工具所属项目和绝对路径")
         valid(issue)
@@ -134,14 +136,23 @@ class Book:
                 require(prev["issue"]==issue and prev["status"]=="done" and prev["session"] and prev["scope"]=="workspace","只可续接同问题的已完成会话")
                 require(not c.execute("SELECT 1 FROM requests WHERE parent=? AND status!='rejected'",(parent,)).fetchone(),"已有后续请求，请沿最新节点继续")
             parts=[RULE,MODES[mode],"问题\n"+question]
-            if impact: parts.append("决策影响\n"+impact)
-            if evidence: parts.append("本轮原文\n"+evidence)
-            for i,dep in enumerate(inputs,1):
-                prev=self.get(c,dep,project)
-                require(prev["issue"]==issue and prev["status"]=="done","只能合并本项目同一问题的已完成节点")
-                notes=c.execute("SELECT action,body FROM events WHERE id=? AND (action LIKE '验证%' OR action='人工复核') ORDER BY n",(dep,)).fetchall()
-                parts.append(f"B{i} · {dep[:8]} · {prev['engine']}（意见待核实）\n"+prev["question"]+"\n"+prev["reply"]+"\n"+prev["evidence"]+
-                             "".join("\n"+n["action"]+" "+n["body"] for n in notes))
+            if profile:
+                require(not finding and not refs, "交接包请用票号引用原文")
+                meta=handoff.build(self,c,project,issue,inputs,profile,base,parent,parts,impact)
+                handoff.remember(c,key,profile,meta)
+            elif node:
+                self.attach(c,key,project,issue,inputs,node)
+                if evidence:
+                    parts.append(evidence)
+            else:
+                if impact: parts.append("决策影响\n"+impact)
+                if evidence: parts.append("本轮原文\n"+evidence)
+                for i,dep in enumerate(inputs,1):
+                    prev=self.get(c,dep,project)
+                    require(prev["issue"]==issue and prev["status"]=="done","只能合并本项目同一问题的已完成节点")
+                    notes=c.execute("SELECT action,body FROM events WHERE id=? AND (action LIKE '验证%' OR action='人工复核') ORDER BY n",(dep,)).fetchall()
+                    parts.append(f"B{i} · {dep[:8]} · {prev['engine']}（意见待核实）\n"+prev["question"]+"\n"+prev["reply"]+"\n"+prev["evidence"]+
+                                 "".join("\n"+n["action"]+" "+n["body"] for n in notes))
             prompt="\n\n".join(parts)
             require(len(prompt)<=32000,"材料超过 32000 字符，先用 DSH 缩小范围")
             c.execute("""INSERT INTO requests(id,project,issue,question,evidence,prompt,created,status,parent,mode,inputs,impact,engine,reply)
@@ -183,6 +194,8 @@ class Book:
                 require(r["status"]=="pending","已处理，拒绝重复执行")
                 require(scope in ("brief","workspace"),"未知范围")
                 require(isinstance(model,str) and (not model or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:-]{0,119}",model)),"模型 ID 格式不正确")
+                if handoff.metadata(c,key).get("kind") == "blind":
+                    require(scope=="brief","独立判断只允许全新简报会话")
                 budget=self.budget(c)
                 require(0<amount<=budget["remaining"],"请检查本月剩余预留空间")
                 if r["parent"]:
@@ -210,6 +223,8 @@ class Book:
             require(r["status"]=="running","当前未在执行")
             c.execute("UPDATE requests SET status=?,reply=?,session=?,usage=? WHERE id=?",
                       ("failed" if error else "done",text,session,usage,key))
+            if not error and not handoff.parse_review(c,key,text):
+                self.event(c,key,"Caseweave","答复格式异常","保留原文，未生成任务。请人工审阅。")
             self.event(c,key,r["engine"],"调用失败" if error else "模型答复",text)
 
     def overview(self):
@@ -222,6 +237,8 @@ class Book:
     def detail(self,key):
         with self.tx() as c:
             r=self.get(c,key)
+            r["packet"]=handoff.metadata(c,key)
+            r["followups"]=handoff.tasks(c,key)
             r["root"]=c.execute("SELECT root FROM projects WHERE name=?",(r["project"],)).fetchone()[0]
             r["events"]=[dict(e) for e in c.execute("SELECT * FROM events WHERE id=? ORDER BY n",(key,))]
             if r["parent"]:

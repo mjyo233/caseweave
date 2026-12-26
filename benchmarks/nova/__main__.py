@@ -4,6 +4,7 @@ import argparse
 import csv
 import hashlib
 import json
+from itertools import permutations
 import os
 import re
 import secrets
@@ -15,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 import windows
+import review
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
@@ -23,7 +25,11 @@ from caseweave.handoff import FORMAT
 
 ORDERS = ("ABC", "ACB", "BAC", "BCA", "CAB", "CBA")
 
-QUESTION = "这是合成工程。只通过 nova 的 tree/read/grep 工具自主查证。无网络，不执行源码。最多 16 次工具调用，尽量批量读取相关文件。请在第一次答复中完成调查，给一个首因、具体函数和行号、完整数值因果链、正常组为何不挂、两条备选的反证、一个单变量实验及其可证伪预期。区分实际观察与推断。中文 700 字以内。"
+FOUR = tuple("".join(x) for x in permutations("ABCD"))
+
+QUESTION = "这是合成工程。只通过 nova 的 tree/read/grep 工具自主查证。无网络，不执行源码。最多 16 次工具调用，尽量批量读取相关文件。请在第一次答复中完成调查，"
+TASK = "给一个首因、具体函数和行号、完整数值因果链、正常组为何不挂、两条备选的反证、一个单变量实验及其可证伪预期。区分实际观察与推断。中文 700 字以内。"
+QUESTION += TASK
 FIELDS = ("input", "cached", "cache_write", "output", "reasoning", "total")
 DS_KEYS = (
     "inputTokens",
@@ -49,7 +55,7 @@ def write(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
 
 
-def fixture(home):
+def fixture(home, with_review=False):
     require(
         hashlib.sha256(ARCHIVE.read_bytes()).hexdigest() == DIGEST,
         "Nova R7 archive changed",
@@ -78,6 +84,13 @@ def fixture(home):
         "目标 5000 字符以内，超过 6000 警告，硬上限 8000。去掉首尾空白后，包含英文、Markdown、空格和换行",
     )
     prompt += "\n只访问当前工程，使用内置文件工具。不要读取环境变量、凭据或其他目录，不联网。只写规定的两个文件。"
+    if with_review:
+        prompt = (
+            prompt.replace("以下两个文件", "以下三个文件").replace(
+                "只写规定的两个文件。", ""
+            )
+            + review.JOB
+        )
     (home / "job.txt").write_text(prompt, encoding="utf8")
     shutil.copyfile(HERE / "auth-overlay.yml", home / "auth-overlay.yml")
     return manifest
@@ -302,15 +315,27 @@ def diagnosis(stream, stderr=""):
         if event.get("type") == "event_msg":
             event = event.get("payload")
         if isinstance(event, dict) and event.get("type") in (
-            "error", "turn.failed", "stream_error", "turn_aborted"
+            "error",
+            "turn.failed",
+            "stream_error",
+            "turn_aborted",
         ):
             errors.append(json.dumps(event, ensure_ascii=False))
     patterns = (
         ("quota_or_rate_limit", r"\b429\b|rate.limit|usage.limit|insufficient.quota"),
-        ("model_unavailable", r"model_not_found|unsupported_model|model.{0,120}(not supported|not available|unavailable|does not exist|not found)|do not have access to.{0,40}model"),
-        ("authentication", r"\b(401|403)\b|unauthorized|login required|invalid.api.key"),
+        (
+            "model_unavailable",
+            r"model_not_found|unsupported_model|model.{0,120}(not supported|not available|unavailable|does not exist|not found)|do not have access to.{0,40}model",
+        ),
+        (
+            "authentication",
+            r"\b(401|403)\b|unauthorized|login required|invalid.api.key",
+        ),
         ("mcp_startup", r"mcp.{0,120}(failed|timed out|error)"),
-        ("network", r"connection refused|connection reset|dns error|error sending request|timed out"),
+        (
+            "network",
+            r"connection refused|connection reset|dns error|error sending request|timed out",
+        ),
     )
     for text in ("\n".join(errors), stderr):
         for category, pattern in patterns:
@@ -319,7 +344,7 @@ def diagnosis(stream, stderr=""):
     return "unknown"
 
 
-def codex(prompt, clean, model):
+def codex(prompt, clean, model, closed=False):
     settings = [
         "project_doc_max_bytes=0",
         "features.shell_tool=false",
@@ -330,6 +355,9 @@ def codex(prompt, clean, model):
         "mcp_servers.nova.required=true",
         "mcp_servers.nova.startup_timeout_sec=30",
     ]
+    if closed:
+        settings = [x for x in settings if not x.startswith("mcp_servers.")]
+        settings.extend(["mcp_servers={}", 'web_search="disabled"'])
     cmd = [
         "codex",
         "exec",
@@ -369,18 +397,17 @@ def comparison(results):
             round(100 * (value / base - 1), 2) if base and value is not None else None
         )
 
+    stages = [k for k in "ABCD" if k in results]
     return {
-        "codex_total": total("ABC"),
-        "experiment_total": total(["DS", "A", "B", "C"]),
+        "codex_total": total(stages),
+        "experiment_total": total(["DS", *stages]),
         "codex_delta_pct": {
-            "A_vs_C": relative("A", "C"),
-            "B_vs_C": relative("B", "C"),
-            "B_vs_A": relative("B", "A"),
+            f"{x}_vs_{y}": relative(x, y)
+            for x, y in ("AC", "BC", "BA", "DA", "DB", "DC")
+            if x in stages and y in stages
         },
         "standalone_workflow_tokens": {
-            "A": total(["DS", "A"]),
-            "B": total(["DS", "B"]),
-            "C": total("C"),
+            k: total("C" if k == "C" else ["DS", k]) for k in stages
         },
     }
 
@@ -411,7 +438,8 @@ def save(out, results):
                 f"{stage} 总量缺失，已观测 {observed}，有效样本 {field['samples']}/{audit['finished']}，未配对开始事件 {audit['unmatched_starts']}",
                 flush=True,
             )
-    if all(results.get(k, {}).get("status") == "ok" for k in ("DS", "A", "B", "C")):
+    order = json.loads((out / "run.json").read_text())["order"]
+    if all(results.get(k, {}).get("status") == "ok" for k in ["DS", *order]):
         metrics = comparison(results)
         write(out / "comparison.json", metrics)
         print(
@@ -428,7 +456,7 @@ def save(out, results):
 
 def execute(out, win, check, order, model):
     clean = out / "testbed"
-    manifest = fixture(out)
+    manifest = fixture(out, "D" in order)
     folder = win / "testbed"
     shutil.copytree(clean, folder)
     for name in ["job.txt", "auth-overlay.yml"]:
@@ -475,7 +503,10 @@ def execute(out, win, check, order, model):
         ),
         "DS 修改了原始材料",
     )
-    for name in ["ds-report.md", "ds-refs.json"]:
+    names = ["ds-report.md", "ds-refs.json"]
+    if "D" in order:
+        names.append("ds-review.json")
+    for name in names:
         (out / name).write_text(checked_output(folder, name), encoding="utf8")
     evaluate(out, manifest, results, order, model)
 
@@ -484,6 +515,32 @@ def evaluate(out, manifest, results, order, model, validate_only=False):
     clean = out / "testbed"
     try:
         prompts = packets(out, clean, out / "ledger", manifest)
+        refs = json.loads(checked_output(out, "ds-refs.json"))
+        if "D" in order:
+            plan = None
+            if (out / "ds-review.json").exists():
+                plan = json.loads(checked_output(out, "ds-review.json"))
+                require(isinstance(plan, dict), "D 需要有效的问题清单")
+            packet, audit = review.compile_packet(clean, refs, plan, "ISSUE.md")
+            prompts["D"] = (
+                (clean / "ISSUE.md").read_text()
+                + "\n"
+                + TASK
+                + review.RULES
+                + packet
+                + "\n"
+                + review.RESPONSE
+            )
+            audit["prompt_sha256"] = hashlib.sha256(prompts["D"].encode()).hexdigest()
+            write(out / "review.json", audit)
+            print(
+                "D",
+                audit["protocol"],
+                "复核材料字符",
+                audit["packet_chars"],
+                "无工程检索",
+            )
+
     except (ValueError, TypeError, KeyError, OSError):
         results["DS"]["status"] = "invalid-evidence"
         save(out, results)
@@ -491,14 +548,14 @@ def evaluate(out, manifest, results, order, model, validate_only=False):
     results["DS"]["status"] = "ok"
     save(out, results)
     if validate_only:
-        print("离线校验通过，已验证 A/B/C 输入，未调用模型")
+        print(f"离线校验通过，已验证 {order} 输入，未调用模型")
         return
     for stage in order:
         prompt = prompts[stage]
         (out / f"{stage}.prompt.txt").write_text(prompt, encoding="utf8")
         print("运行 Codex", stage, model, "medium", flush=True)
         try:
-            proc = codex(prompt, clean, model)
+            proc = codex(prompt, clean, model, closed=stage == "D")
         except subprocess.TimeoutExpired as err:
             output = (err.stdout or b"").decode("utf8", errors="replace")
             stats, _ = summarize(output)
@@ -512,11 +569,24 @@ def evaluate(out, manifest, results, order, model, validate_only=False):
             and len(stats["steps"]) == 1
             and not (stats["tools"] and stats["tools"] == stats["failed_tools"])
         )
+        stats["prompt_chars"] = len(prompt)
+        stats["retrieval"] = review.retrieval(events(proc.stdout), refs)
+        if stage == "D":
+            ok = (
+                ok
+                and not stats["retrieval"]["tool_events"]
+                and review.valid_answer(answer, audit)
+            )
         results[stage] = dict(**stats, status="ok" if ok else "failed")
         if not ok:
             category = diagnosis(proc.stdout, proc.stderr)
+            if stage == "D" and proc.returncode == 0 and category == "unknown":
+                category = "invalid_closed_review"
             results[stage].update(exit_code=proc.returncode, failure_category=category)
-            print(f"Codex {stage} 失败类别 {category}，退出码 {proc.returncode}", flush=True)
+            print(
+                f"Codex {stage} 失败类别 {category}，退出码 {proc.returncode}",
+                flush=True,
+            )
         (out / f"{stage}.answer.txt").write_text(answer, encoding="utf8")
         save(out, results)
         require(ok, f"Codex {stage} 未正常完成。已停止，请核对用量。")
@@ -532,8 +602,9 @@ def restore(source, out, model, order=None, version=None):
         and meta.get("check") is False,
         "来源不是同一 Nova R7 正式调查",
     )
-    order = order or meta.get("order")
-    require(order in ORDERS, "原实验顺序无效")
+    # Extra paid arms require explicit consent even when replaying an ABCD source.
+    order = order or (meta.get("order") if meta.get("order") in ORDERS else None)
+    require(order in (*ORDERS, *FOUR, "D"), "请用 --order 显式指定要运行的组")
     usage = json.loads(checked_output(source, "usage.json", limit=8_000_000))
     require(
         isinstance(usage, dict) and isinstance(usage.get("DS"), dict),
@@ -566,7 +637,14 @@ def restore(source, out, model, order=None, version=None):
         "来源 testbed 与固定题包不一致",
     )
     hashes = {}
-    for name in ("ds-report.md", "ds-refs.json", "job.txt"):
+    names = ["ds-report.md", "ds-refs.json", "job.txt"]
+    if "D" in order and (
+        (source / "ds-review.json").exists()
+        or "D" in str(meta.get("order"))
+        and meta.get("review_plan", True)
+    ):
+        names.append("ds-review.json")
+    for name in names:
         text = checked_output(source, name)
         (out / name).write_text(text, encoding="utf8")
         hashes[name] = hashlib.sha256(text.encode()).hexdigest()
@@ -581,13 +659,14 @@ def restore(source, out, model, order=None, version=None):
             "order": order,
             "archive_sha256": DIGEST,
             "from_ds": str(source),
+            "review_plan": "ds-review.json" in names,
             "source_status": ds["status"],
             "source_order": meta.get("order"),
             "input_sha256": hashes,
         },
     )
     if version is not None:
-        print(f"复用 DS，三次 WSL Codex 调用，顺序 {order}", flush=True)
+        print(f"复用 DS，{len(order)} 次 WSL Codex 调用，顺序 {order}", flush=True)
     evaluate(out, manifest, {"DS": ds}, order, model, validate_only=version is None)
 
 
@@ -607,26 +686,39 @@ def main():
         "--from-ds",
         type=Path,
         metavar="DIR",
-        help="配合 --run 复用 DS，授权三次 Codex 调用",
+        help="配合 --run 复用 DS，默认三组，--order D 只运行一次",
     )
     mode.add_argument("--check", action="store_true", help="检查环境，不调用模型")
     mode.add_argument(
-        "--run", action="store_true", help="授权一次 DSH 调查和三次 Codex 付费测试"
+        "--run", action="store_true", help="授权按指定顺序付费执行，默认 ABC 三组"
     )
     parser.add_argument(
-        "--order", choices=ORDERS, help="固定 Codex 顺序，默认沿用来源顺序，新调查随机"
+        "--order",
+        choices=(*ORDERS, *FOUR, "D"),
+        help="固定 Codex 顺序，默认沿用来源顺序，新调查随机",
     )
-    mode.add_argument("--diagnose", nargs="+", type=Path, metavar="JSONL",
-                      help="离线分类指定 Codex 会话中的错误，不输出原文")
-    parser.add_argument("--model", default="gpt-6-astra", help="三组共用的 Codex 模型 ID")
+    mode.add_argument(
+        "--diagnose",
+        nargs="+",
+        type=Path,
+        metavar="JSONL",
+        help="离线分类指定 Codex 会话中的错误，不输出原文",
+    )
+    parser.add_argument(
+        "--model", default="gpt-6-astra", help="三组共用的 Codex 模型 ID"
+    )
     args = parser.parse_args()
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", args.model):
         parser.error("无效模型 ID")
     if args.from_ds and not args.run:
         parser.error("--from-ds 必须与 --run 一起使用")
+    if args.order == "D" and not (args.from_ds or args.validate_only):
+        parser.error("单独 D 组需要 --from-ds 或 --validate-only")
     if args.diagnose:
         for path in args.diagnose:
-            print(path.name, diagnosis(path.read_text(encoding="utf8", errors="replace")))
+            print(
+                path.name, diagnosis(path.read_text(encoding="utf8", errors="replace"))
+            )
         return
     if args.validate_only:
         with tempfile.TemporaryDirectory() as tmp:
@@ -634,7 +726,10 @@ def main():
         return
     order = args.order or secrets.choice(ORDERS)
     if args.run and not args.from_ds:
-        print(f"一次 Windows DSH 调查，三次 WSL Codex 调用，顺序 {order}", flush=True)
+        print(
+            f"一次 Windows DSH 调查，{len(order)} 次 WSL Codex 调用，顺序 {order}",
+            flush=True,
+        )
     require(shutil.which("codex"), "WSL 中找不到 Codex")
     from importlib.util import find_spec
 

@@ -8,6 +8,21 @@ python3 benchmarks/nova --run
 
 这条命令授权 **一次 Windows DSH 调查和三次 WSL Codex 调用**。每个客户端都可能在内部发起多轮请求并计费。仅用于随附的合成工程。无自动重跑，不写正式账本，不走 Web 审批，也不受正式版月度预算控制。不要将它用于日常项目。
 
+## v0.3 可选 D 组
+
+[设计与审计口径](../../docs/V03.md)。D 仅凭冻结材料做一次封闭复核。默认命令仍为 A/B/C。DIR 为完整旧结果目录，包含 testbed、job.txt 和用量元数据。
+
+```bash
+# 仅离线验证 D，未调用模型
+python3 benchmarks/nova --validate-only "$DIR" --order D
+# 付费，只增加一次 Codex D，跳过 DS 和 A/B/C
+python3 benchmarks/nova --from-ds "$DIR" --order D --run
+# 付费，新调查生成问题清单，按指定顺序运行四组
+python3 benchmarks/nova --order BCDA --run
+```
+
+完整四组允许任意排列。单独 D 必须复用已有调查。带 D 的旧结果再次恢复时显式指定顺序。新调查需要第三个文件 ds-review.json。旧调查缺少此文件时使用固定问题。review.json 标注协议。D 单跑不会混入旧 A/B/C 费用或计算跨批次差值。usage.json 含各组 prompt_chars 和 retrieval 统计。四组同跑可查看 D_vs_A、D_vs_B、D_vs_C。D 不会自动补证或重跑。以下三组说明指默认模式。
+
 ## 复用已完成的 DS 调查
 
 从仓库根目录执行，DIR 指向同一版本题包生成的旧结果目录。两个入口均跳过 Windows 和 DSH。

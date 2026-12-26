@@ -37,6 +37,9 @@ elif what=="powershell.exe":
         refs=[dict(file='ISSUE.md',start=1,end=1,anchor="Nova")]
         if os.getenv('FAULT')=='refs':refs[0]['file']='ds-report.md'
         (path/'ds-refs.json').write_text(json.dumps(refs))
+        if 'D' in os.environ["EXPECTED_ORDER"]:
+            assert "ds-review.json" in (path.parent/"job.txt").read_text()
+            (path/"ds-review.json").write_text(json.dumps({"pivots":[{"question":"测试前提","if_false":"排除","refs":[1]}],"checks":[]}))
         for i in range(2):
             emit(type="status",phase="step_end",usage=dict(inputTokens=40,cacheReadTokens=8,outputTokens=5,totalTokens=45))
         emit(type="thinking",text="never-save-this")
@@ -56,6 +59,14 @@ elif what=="codex":
     assert ('独立判断' in prompt)==(arm=='B')
     assert '仅返回 JSON 对象' in prompt
     if arm=='C': assert 'snapshot' not in prompt
+    if arm=='D':
+        assert not any(x.startswith("mcp_servers.nova") for x in sys.argv)
+        assert 'mcp_servers={}' in sys.argv and '禁止调用工具' in prompt
+        with log.open('a') as f:print(os.getcwd(),file=f)
+        emit(type="turn.started")
+        emit(type="item.completed",item=dict(type="agent_message",text=json.dumps(dict(answer="E1",followups=[],verdicts=[dict(status="support",refs=[1])]*(1 if "测试前提" in prompt else 3)))))
+        emit(type="turn.completed",usage=dict(input_tokens=100,output_tokens=10))
+        sys.exit()
     args=json.loads(next(x for x in sys.argv if x.startswith("mcp_servers.nova.args=")).split("=",1)[1])
     assert not (Path(args[1])/'ds-report.md').exists()
     assert 'Nova R7' in prompt
@@ -69,6 +80,109 @@ elif what=="codex":
 
 
 class Nova(unittest.TestCase):
+    def test_d_legacy(self):
+        from unittest.mock import patch
+
+        src = self.legacy()
+        self.replay("--validate-only", src, "--order", "D")
+        self.assertFalse((self.root / "calls").exists())
+        with patch.dict(os.environ, EXPECTED_MODEL="gpt-6-astra"):
+            self.replay("--run", "--from-ds", src, "--order", "D")
+        out = next(self.root.rglob("comparison.json")).parent
+        self.assertEqual(
+            json.loads((out / "review.json").read_text())["protocol"], "legacy-fixed-v1"
+        )
+        self.assertEqual(
+            list(json.loads((out / "usage.json").read_text())), ["DS", "D"]
+        )
+        self.assertEqual(
+            json.loads((out / "comparison.json").read_text())["codex_total"], 110
+        )
+        self.assertFalse((out / "A.prompt.txt").exists())
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+
+    def test_four(self):
+        self.launch(order="DBCA")
+        out = next(self.root.rglob("comparison.json")).parent
+        self.assertEqual(
+            json.loads((out / "review.json").read_text())["protocol"], "pivots-v1"
+        )
+        metrics = json.loads((out / "comparison.json").read_text())
+        self.assertEqual(metrics["experiment_total"], 530)
+        self.assertEqual(metrics["codex_delta_pct"]["D_vs_B"], 0)
+        self.assertNotIn("测试前提", (out / "B.prompt.txt").read_text())
+        self.assertIn("测试前提", (out / "D.prompt.txt").read_text())
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 4)
+
+    def test_bad_d_before_any_client(self):
+        src = self.legacy()
+        runner.write(src / "ds-review.json", {"pivots": [], "checks": []})
+        self.replay("--run", "--from-ds", src, "--order", "ABCD", ok=False)
+        self.assertFalse((self.root / "calls").exists())
+        self.replay("--run", "--order", "D", ok=False)
+
+    def test_domain_independent(self):
+        review = runner.review
+        (self.root / "data").write_text("plan 45 units\nactual 17 units\nprivate\n")
+        refs = [{"file": "data", "start": n, "end": n} for n in [1, 2, 3]]
+        plan = {
+            "pivots": [
+                {
+                    "question": "两份报表口径一致吗？",
+                    "if_false": "不能比较",
+                    "refs": [1, 2],
+                }
+            ],
+            "checks": [{"op": "sub", "args": [[1, 1, "45"], [2, 2, "17"]]}],
+        }
+        packet, audit = review.compile_packet(self.root, refs, plan, "issue")
+        self.assertEqual(audit["checks"][0]["result"], 28)
+        self.assertNotIn("private", packet)
+        for arg in [[1, 1, "5"], [1, 1, "46"], [3, 3, "0"], [1, 2, "17"]]:
+            plan["checks"][0]["args"][0] = arg
+            with self.assertRaises(ValueError):
+                review.compile_packet(self.root, refs, plan, "issue")
+        (self.root / "data").write_text("x" * 8001 + "\n")
+        with self.assertRaises(ValueError):
+            review.compile_packet(self.root, refs[:1], None, "issue")
+
+    def test_verdicts(self):
+        audit = {"selected": [1], "pivot_count": 1}
+        data = {
+            "answer": "a",
+            "followups": [],
+            "verdicts": [{"status": "unknown", "refs": []}],
+        }
+        self.assertFalse(runner.review.valid_answer(json.dumps(data), audit))
+        data["followups"] = [{"task": "a", "reason": "b", "stop": "c"}]
+        self.assertTrue(runner.review.valid_answer(json.dumps(data), audit))
+        data["verdicts"][0]["refs"] = [2]
+        self.assertFalse(runner.review.valid_answer(json.dumps(data), audit))
+
+    def test_metrics(self):
+        def item(tool, text):
+            return {
+                "type": "item.completed",
+                "item": {
+                    "type": "mcp_tool_call",
+                    "tool": tool,
+                    "result": {"content": [{"text": text}]},
+                },
+            }
+
+        stats = runner.review.retrieval(
+            [item("read", "f\n1 a\n2 b"), item("grep", "1 matches\nf:2 b")],
+            [{"file": "f", "start": 2, "end": 2}],
+        )
+        self.assertEqual(
+            (stats["unique_lines"], stats["repeated_lines"], stats["ds_ref_hits"]),
+            (2, 1, 2),
+        )
+        self.assertIsNone(
+            runner.review.retrieval([item("grep", "unknown")], [])["repeated_lines"]
+        )
+        self.assertFalse(runner.review.valid_answer('{"answer":"ok","followups":[{}]}'))
+
     def legacy(self):
         src = self.root / "prior"
         runner.fixture(src)
@@ -97,7 +211,10 @@ class Nova(unittest.TestCase):
 
     def replay(self, *args, ok=True):
         env = dict(
-            os.environ, HOME=str(self.root), PATH=str(self.root), EXPECTED_ORDER="CAB"
+            os.environ,
+            HOME=str(self.root),
+            PATH=str(self.root),
+            EXPECTED_ORDER="D" if "D" in args else "CAB",
         )
         result = subprocess.run(
             [sys.executable, str(HERE), *args],
@@ -111,31 +228,42 @@ class Nova(unittest.TestCase):
 
     def test_model_override(self):
         from unittest.mock import patch
+
         src = self.legacy()
         with patch.dict(os.environ, EXPECTED_MODEL="gpt-5.6-sol"):
             self.replay("--from-ds", src, "--model", "gpt-5.6-sol", "--run")
         out = next(self.root.rglob("comparison.json")).parent
-        self.assertEqual(json.loads((out/"run.json").read_text())["model"],"gpt-5.6-sol")
-        self.assertEqual(len((self.root/"calls").read_text().splitlines()),3)
+        self.assertEqual(
+            json.loads((out / "run.json").read_text())["model"], "gpt-5.6-sol"
+        )
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 3)
 
     def test_diagnose(self):
-        log = self.root/"rollout.jsonl"
-        runner.write(log, {"type":"event_msg","payload":{"type":"error","message":"model_not_found private"}})
+        log = self.root / "rollout.jsonl"
+        runner.write(
+            log,
+            {
+                "type": "event_msg",
+                "payload": {"type": "error", "message": "model_not_found private"},
+            },
+        )
         log.write_text(json.dumps(json.loads(log.read_text())))
-        result = self.replay("--diagnose",log)
-        self.assertIn("model_unavailable",result.stdout)
-        self.assertNotIn("private",result.stdout)
-        self.assertEqual(runner.diagnosis('{"type":"message","text":"model_not_found"}'),"unknown")
-        self.assertEqual(runner.diagnosis("", "429 rate limit"),"quota_or_rate_limit")
-        self.assertEqual(runner.diagnosis("", "MCP startup failed"),"mcp_startup")
+        result = self.replay("--diagnose", log)
+        self.assertIn("model_unavailable", result.stdout)
+        self.assertNotIn("private", result.stdout)
+        self.assertEqual(
+            runner.diagnosis('{"type":"message","text":"model_not_found"}'), "unknown"
+        )
+        self.assertEqual(runner.diagnosis("", "429 rate limit"), "quota_or_rate_limit")
+        self.assertEqual(runner.diagnosis("", "MCP startup failed"), "mcp_startup")
 
     def test_model_failure(self):
         self.launch(fault="model")
-        log=next(self.root.rglob("usage.json")).read_text()
-        self.assertNotIn("secret-example",log)
-        usage=json.loads(log)
-        self.assertEqual(usage["A"]["failure_category"],"model_unavailable")
-        self.assertNotIn("B",usage)
+        log = next(self.root.rglob("usage.json")).read_text()
+        self.assertNotIn("secret-example", log)
+        usage = json.loads(log)
+        self.assertEqual(usage["A"]["failure_category"], "model_unavailable")
+        self.assertNotIn("B", usage)
 
     def test_legacy_resume(self):
         src = self.legacy()

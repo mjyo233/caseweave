@@ -23,17 +23,36 @@ if (!$launcher) { throw 'Windows dsh.exe or dsh.cmd not found. Check Windows PAT
 """
 
 
+SYSTEM_PS = Path("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe")
+
+
+def powershell():
+    # appendWindowsPath=false can coexist with working Windows interop.
+    launcher = shutil.which("powershell.exe") or shutil.which(str(SYSTEM_PS))
+    if not launcher:
+        raise ValueError(
+            f"找不到 powershell.exe。已检查 PATH 和 {SYSTEM_PS}，请检查 Windows 驱动器挂载位置。"
+        )
+    return launcher
+
+
 def ps(code):
     cmd = base64.b64encode((PS + code).encode("utf-16le")).decode()
-    return subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", cmd],
-        cwd="/mnt/c" if Path("/mnt/c").is_dir() else None,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        encoding="utf8",
-        errors="replace",
-        timeout=2700,
-    )
+    launcher = powershell()
+    try:
+        return subprocess.run(
+            [launcher, "-NoProfile", "-NonInteractive", "-EncodedCommand", cmd],
+            cwd="/mnt/c" if Path("/mnt/c").is_dir() else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            encoding="utf8",
+            errors="replace",
+            timeout=2700,
+        )
+    except OSError as exc:
+        raise ValueError(
+            f"找到 {launcher} 但无法启动（{exc.strerror}）。请检查 WSL Windows 互操作和挂载执行权限。"
+        ) from exc
 
 
 def quote(x):
@@ -45,15 +64,19 @@ def wpath(p):
 
 
 def probe():
-    if not all(shutil.which(x) for x in ["powershell.exe", "wslpath"]):
-        sys.exit("Requires WSL with Windows interop and powershell.exe on PATH.")
+    if not shutil.which("wslpath"):
+        raise ValueError(
+            "找不到 wslpath，请在 WSL 发行版中运行并检查 /usr/bin 是否在 PATH。"
+        )
     probe = ps(r"""
 $v=& $launcher --version
 if ($LASTEXITCODE -ne 0) {exit 2}
 @{launcher=$launcher;version=($v -join ' ');temp=[IO.Path]::GetTempPath()} | ConvertTo-Json -Compress
 """)
     if probe.returncode:
-        sys.exit("Cannot launch Windows DSH. Check in Windows: where.exe dsh")
+        raise ValueError(
+            "Windows PowerShell 调用 DSH 预检失败，请在 Windows 中检查 dsh --version 和 WSL 互操作。"
+        )
     info = json.loads(probe.stdout.strip().splitlines()[-1])
     print("Windows:", info["launcher"], info["version"], flush=True)
     tmp = Path(

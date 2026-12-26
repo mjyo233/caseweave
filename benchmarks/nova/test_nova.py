@@ -93,6 +93,28 @@ elif what=="codex":
 
 
 class Nova(unittest.TestCase):
+    def test_windows_path_fallback(self):
+        from unittest.mock import patch
+
+        win = runner.windows
+        fake = self.root / "powershell.exe"
+        with (
+            patch.object(win, "SYSTEM_PS", fake),
+            patch.dict(os.environ, PATH="", HOME=str(self.root)),
+        ):
+            self.assertEqual(win.powershell(), str(fake))
+            self.assertIn("dsh-test", win.ps("ConvertTo-Json").stdout)
+            with self.assertRaisesRegex(ValueError, "找不到 wslpath"):
+                win.probe()
+            with patch.object(
+                win.subprocess, "run", side_effect=OSError(8, "Exec format error")
+            ):
+                with self.assertRaisesRegex(ValueError, "互操作"):
+                    win.ps("")
+            fake.unlink()
+            with self.assertRaisesRegex(ValueError, "找不到 powershell.exe"):
+                win.powershell()
+
     def test_supplement(self):
         src = self.legacy()
         (src / "A.answer.txt").write_text("forbidden")

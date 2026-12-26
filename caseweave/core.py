@@ -231,8 +231,9 @@ class Book(handoff.Investigation):
         with self.tx() as c:
             return dict(
                 budget=self.budget(c),projects=[r[0] for r in c.execute("SELECT name FROM projects ORDER BY name")],
-                        rows=[dict(r) for r in c.execute("""SELECT id,project,issue,created,status,engine,parent,mode,inputs,
-                        substr(question,1,90) AS summary,actual,reserve FROM requests ORDER BY rowid DESC""")])
+                        rows=[dict(r) for r in c.execute("""SELECT r.id,project,issue,created,status,engine,parent,mode,inputs,
+                        substr(question,1,90) AS summary,actual,reserve,p.kind FROM requests r
+                        LEFT JOIN packets p ON r.id=p.id ORDER BY r.rowid DESC""")])
 
     def detail(self,key):
         with self.tx() as c:

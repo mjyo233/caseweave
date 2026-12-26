@@ -36,7 +36,7 @@ function visible(){return book.rows.filter(x=>(!$('project').value||x.project===
 function list(){
  let rows=visible();
  $('count').textContent=rows.length+' 项';
- $('list').innerHTML=rows.map(r=>'<button data-id="'+r.id+'" class="'+(cur?.id===r.id?'active':'')+'"><span class="line"><small>'+esc(r.project)+' / '+esc(r.issue)+'</small>'+tag(r.status)+'</span>'+esc(r.summary)+'<br><time>'+r.created.slice(5,16).replace('T',' ')+' · '+(r.engine||modes[r.mode])+'</time></button>').join('')||'<p>当前筛选下没有记录</p>';
+ $('list').innerHTML=rows.map(r=>'<button data-id="'+r.id+'" class="'+(cur?.id===r.id?'active':'')+'"><span class="line"><small>'+esc(r.project)+' / '+esc(r.issue)+'</small>'+tag(r.status)+'</span>'+esc(r.summary)+'<br><time>'+r.created.slice(5,16).replace('T',' ')+' · '+(kinds[r.kind]||r.engine||modes[r.mode])+'</time></button>').join('')||'<p>当前筛选下没有记录</p>';
 }
 function link(id){let a=book.rows.find(x=>x.id===id);return '<button class="link" data-id="'+id+'">'+esc(a?.summary||id.slice(0,8))+' ↗</button>'}
 async function openItem(id,reset=true){
@@ -110,7 +110,7 @@ function branches(){
  if(parentID){$('base').value=parentID;$('guidance').textContent='沿用工作区会话，仅选择新增记录。'}
  else if(delta&&rows.some(r=>r.id===cur?.id&&['codex','claude'].includes(r.engine)))$('base').value=cur.id;
  $('guidance').textContent=({blind:'请用中性问题。仅发送所选分支的原文，旧分支不递归。',targeted:'选择要审查的目标。会附带结构化依赖、前提和反证。',continue:'自动带入已回复的补证。仅选择新增记录。新会话包含上次问题和答复。'})[profile]||'发送所选分支的意见和证据。';
- $('branches').innerHTML=rows.filter(r=>r.id!==parentID).map(r=>'<label><input type="checkbox" value="'+r.id+'" '+(!delta&&r.id===cur?.id?'checked':'')+'> '+esc(r.summary)+'</label>').join('')
+ $('branches').innerHTML=rows.filter(r=>r.id!==parentID).map(r=>'<label><input type="checkbox" value="'+r.id+'" '+(!delta&&r.id===cur?.id?'checked':'')+'> '+esc((kinds[r.kind]||r.engine)+' · '+r.summary)+'</label>').join('')
 }
 function draft(parent=''){
  if(!book.projects.length)return toast('请先运行 caseweave add 注册项目');

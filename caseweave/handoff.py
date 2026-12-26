@@ -130,7 +130,8 @@ class Investigation:
         check(kind in KINDS and len(assumptions) <= 2000, "类型或前提无效")
         if kind == "evidence":
             check(refs and not (deps or counter or assumptions or statement), "原文只接受来源")
-            statement = "原文快照"
+            first = refs[0]
+            statement = f"原文 {first['file']}:{first['start']}-{first['end']}"
         else:
             check(deps and statement.strip() and not refs and set(deps).isdisjoint(counter),
                   "判断需引用依据，反证单独列出")

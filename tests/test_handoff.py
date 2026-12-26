@@ -101,3 +101,16 @@ class HandoffTests(unittest.TestCase):
         self.assertIn("bad",row["reply"])
         self.assertFalse(row["followups"])
         self.assertTrue(any("格式异常" in e["action"] for e in row["events"]))
+
+    def test_upgrade_legacy(self):
+        from caseweave.__main__ import seed
+        old = seed(self.root)
+        before = old.overview()["rows"]
+        with old.tx() as conn:
+            conn.execute("DROP TABLE packets")
+            conn.execute("DROP TABLE followups")
+        updated = Book(old.home)
+        self.assertEqual(updated.overview()["rows"], before)
+        old_row = before[-1]
+        self.assertEqual(updated.detail(old_row["id"])["packet"], {})
+        self.assertEqual(updated.overview()["budget"]["paid"], 76)

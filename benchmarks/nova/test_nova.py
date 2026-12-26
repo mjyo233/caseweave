@@ -194,6 +194,35 @@ class Nova(unittest.TestCase):
         self.assertEqual((self.root / "dispatches").read_text(), "1")
         self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
 
+    def test_e_soft_targets(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        budget = runner.dispatch.Budget()
+
+        def check(tools, observed, **options):
+            stats = runner.telemetry([{"total": observed}, {}], 2)
+            runner.dispatch.gate(
+                dict(tools=tools, total=None, audit=stats["audit"]),
+                runner.dispatch.Budget(**options),
+            )
+
+        with redirect_stdout(StringIO()) as output:
+            check(20, 158246)
+            check(budget.tools + 1, budget.tokens + 1)
+            check(1, budget.tokens + 1, enforce_tools=True)
+            check(budget.tools + 1, 1, enforce_tokens=True)
+        self.assertEqual(output.getvalue().count("继续校验证据"), 4)
+        with self.assertRaises(ValueError):
+            check(20, 158246, tokens=150000, enforce_tokens=True)
+        with self.assertRaises(ValueError):
+            check(20, 158246, strict=True)
+        with self.assertRaises(ValueError):
+            runner.dispatch.gate(
+                dict(tools=1, total=None, audit=runner.telemetry([{}], 1)["audit"]),
+                budget,
+            )
+
     def test_e_budget_resume(self):
         src = self.initial()
         self.replay(

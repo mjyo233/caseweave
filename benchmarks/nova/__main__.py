@@ -1186,10 +1186,14 @@ def main():
         help="仅 --run --from-ds DIR --order D，额外授权一次 Windows DSH 补生成",
     )
     parser.add_argument(
-        "--ds-tool-limit", type=int, help="E 补证后复审门槛，默认 20 次"
+        "--ds-tool-limit",
+        type=int,
+        help=f"E 显式设置工具次数门槛，默认超过 {dispatch.Budget.tools} 次仅警告",
     )
     parser.add_argument(
-        "--ds-token-limit", type=int, help="E 已观测 DS token 门槛，默认 150000"
+        "--ds-token-limit",
+        type=int,
+        help=f"E 显式设置 DS 已观测 token 门槛，默认超过 {dispatch.Budget.tokens} 仅警告",
     )
     parser.add_argument("--delta-chars", type=int, help="E 增量字符上限，默认 6000")
     parser.add_argument(
@@ -1207,6 +1211,8 @@ def main():
             args.ds_token_limit or dispatch.Budget.tokens,
             args.delta_chars or dispatch.Budget.delta,
             strict=args.strict_usage,
+            enforce_tools=args.ds_tool_limit is not None,
+            enforce_tokens=args.ds_token_limit is not None,
         )
         if args.order == "E"
         else None

@@ -10,11 +10,13 @@ from caseweave.core import require
 
 @dataclass(frozen=True)
 class Budget:
-    tools: int = 20
-    tokens: int = 150000
+    tools: int = 80
+    tokens: int = 1_000_000
     delta: int = 6000
     prompt: int = 12000
     strict: bool = False
+    enforce_tools: bool = False
+    enforce_tokens: bool = False
 
 
 def compact(obj):
@@ -57,7 +59,8 @@ def job(budget):
 仅在当前目录使用内置文件检索。严禁执行命令、编译、修改源码、联网、访问凭据、调用其他模型。
 任务提及实验或操作时只静态查找能改变判断的材料，未实测必须标为未决。不要复述整案或猜测结论。
 参考 ds-refs.json 的原引用编号，避免重复摘录。只追踪区分解释所需的最短关联与反证。
-全批共用 {budget.tools} 次工具调用额度（含写文件），目标不超过 {budget.tokens} 总 Token。
+全批调查目标不超过 {budget.tools} 次工具调用（含写文件）和 {budget.tokens} 总 Token。
+优先查清能改变判断的缺失环节、适用条件和反例。达到任务停止条件即结束，不必用满预算。
 优先批量读，预留一次写入。仅写 ds-chain.json。新增材料及计算共不超过 {budget.delta} 字符。尽量只摘取必要的几行，给编号及路径等留出空间。
 示意格式（数字仅为示例）：
 {{"refs":[{{"file":"relative/path","start":3,"end":5,"anchor":"literal text","tasks":[1]}}],
@@ -73,15 +76,15 @@ tasks 是 dispatch.json 的任务 ID 数组，与原审查问题编号无对应�
 def gate(stats, budget):
     require(type(stats["tools"]) is int and stats["tools"] >= 0, "无效工具计数")
     observed = stats["audit"]["fields"]["total"]["observed"]
-    require(
-        stats["tools"] <= budget.tools,
-        f"DS 调用 {stats['tools']} 超过 {budget.tools}，暂停复审",
-    )
+    if stats["tools"] > budget.tools:
+        message = f"DS 调用 {stats['tools']} 超过 {budget.tools}"
+        require(not budget.enforce_tools, message + "，暂停复审")
+        print("警告：" + message + "，继续校验证据", flush=True)
     require(observed is not None, "没有可观测的 DS 总量，暂停复审")
-    require(
-        observed <= budget.tokens,
-        f"DS 已观测 {observed} 超过 {budget.tokens}，暂停复审",
-    )
+    if observed > budget.tokens:
+        message = f"DS 已观测 {observed} 超过 {budget.tokens}"
+        require(not budget.enforce_tokens, message + "，暂停复审")
+        print("警告：" + message + "，继续校验证据", flush=True)
     if stats["total"] is None:
         require(not budget.strict, "严格模式下 DS 用量不完整，停止复审")
         print("警告：DS 用量不完整，预算仅按已观测值检查", flush=True)

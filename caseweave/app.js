@@ -77,6 +77,7 @@ async function act(action){
  let money=$('money')?.value;
  if(['settle','claude','codex'].includes(action)&&!/^\d+(\.\d{1,2})?$/.test(money))throw Error('请正确填写金额');
  await api(action,{id:cur.id,amount:money?Math.round(Number(money)*100):0,note:$('note').value,model:$('model')?.value.trim(),scope:$('scope')?.checked?'workspace':'brief'});
+ if(action==='reject')tab=0;
  await refresh(true);toast('已记录')
  }finally{busy=false}
 }
@@ -98,7 +99,9 @@ $('form').onsubmit=async e=>{
  try{
  let inputs=Array.from(document.querySelectorAll('#branches input:checked')).map(i=>i.value);
  let v=await api('draft',{project:$('dp').value,issue:$('di').value,mode:$('dm').value,question:$('dq').value,inputs,parent:parentID});
- $('dialog').close();$('project').value='';$('filter').value='';await refresh();await openItem(v.id);$('detail [data-tab="1"]').click()
+ $('dialog').close();$('project').value='';$('filter').value='';await refresh();
+ tab=1;
+ await openItem(v.id,false)
  }finally{busy=false}
 };
 $('close').onclick=()=>$('dialog').close();$('new').onclick=()=>draft();

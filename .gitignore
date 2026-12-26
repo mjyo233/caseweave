@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.env*
+*.db*
+*.sqlite*
+*.log
+*.jsonl
+private/
+.DS_Store

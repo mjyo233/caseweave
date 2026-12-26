@@ -33,6 +33,20 @@ elif what=="powershell.exe":
     else:
         assert 'workspace-write' in script and 'auth-overlay.yml' in script
         path=next(home.glob('nova-*/testbed'))
+        if (path/"ds-review.json").exists():
+            assert "ds-chain.json" in (path.parent/"job.txt").read_text()
+            assert not list(path.rglob("*.answer.txt")) and not list(path.rglob("*.prompt.txt"))
+            assert not (path/"review.json").exists()
+            assert "DO_NOT_LEAK_123" in (path/"ds-report.md").read_text()
+            with (home/"chains").open("a") as f:f.write("1")
+            emit(type="status",phase="step_end",usage=dict(totalTokens=77))
+            src=next(p for p in sorted(path.rglob("*.c")) if p.read_text().startswith('#include'))
+            plan={"refs":[dict(file=src.relative_to(path).as_posix(),start=1,end=1,anchor="#include",pivots=[1])],
+                  "unresolved":[],"checks":[dict(pivot=1,expr=["count","#include"])]}
+            if os.getenv("FAULT")=="number":plan["checks"][0]["expr"]=["sub",[1,1,"999"],[1,1,"555"]]
+            if os.getenv("FAULT")=="modify":(path/"ds-review.json").write_text("tampered")
+            (path/"ds-chain.json").write_text(json.dumps(plan))
+            sys.exit()
         if (path/"evidence.json").exists():
             assert {p.name for p in path.iterdir()}=={"ISSUE.md","evidence.json","ds-refs.json","ds-report.md"}
             assert "只补生成" in (path.parent/"job.txt").read_text()
@@ -93,6 +107,175 @@ elif what=="codex":
 
 
 class Nova(unittest.TestCase):
+    def make_d2(self):
+        src = self.legacy()
+        self.replay("--run", "--from-ds", src, "--order", "D", "--supplement-review")
+        first = next(self.root.rglob("comparison.json")).parent
+        (self.root / "calls").unlink()
+        self.replay("--run", "--from-ds", first, "--order", "D2")
+        (self.root / "calls").unlink()
+        d2 = next(self.root.rglob("D2.prompt.txt")).parent
+        (d2 / "D2.answer.txt").write_text("FORBIDDEN")
+        return d2
+
+    def test_d3_only(self):
+        d2 = self.make_d2()
+        before = {f: f.read_bytes() for f in d2.iterdir() if f.is_file()}
+        self.replay("--validate-only", "latest-D2", "--order", "D3")
+        self.assertFalse((self.root / "chains").exists())
+        self.replay("--run", "--from-ds", "latest-D2", "--order", "D3")
+        d3 = next(self.root.rglob("D3.prompt.txt")).parent
+        self.assertEqual(
+            before, {f: f.read_bytes() for f in d2.iterdir() if f.is_file()}
+        )
+        self.assertEqual((self.root / "chains").read_text(), "1")
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+        self.assertEqual(
+            list(json.loads((d3 / "usage.json").read_text())),
+            ["DS", "DS_review", "DS_chain", "D3"],
+        )
+        self.assertEqual(
+            json.loads((d3 / "comparison.json").read_text())["incremental_tokens"], 187
+        )
+
+        def raw(p):
+            return json.loads(
+                next(
+                    l for l in p.read_text().splitlines() if l.startswith('{"pivots":')
+                )
+            )
+
+        old = raw(d2 / "D2.prompt.txt")
+        new = raw(d3 / "D3.prompt.txt")
+        self.assertEqual(old["pivots"], new["pivots"])
+        self.assertTrue(all(new["sources"][k] == v for k, v in old["sources"].items()))
+        self.assertEqual(len(new["sources"]), 25)
+        self.assertGreater(new["calculations"][0]["result"], 0)
+        self.assertNotIn("FORBIDDEN", (d3 / "D3.prompt.txt").read_text())
+        (self.root / "powershell.exe").unlink()
+        (self.root / "calls").unlink()
+        self.replay("--validate-only", d3, "--order", "D3")
+        self.replay("--run", "--from-ds", d3, "--order", "D3")
+        self.assertEqual((self.root / "chains").read_text(), "1")
+        metrics = [
+            json.loads(p.read_text())["incremental_tokens"]
+            for p in self.root.rglob("comparison.json")
+            if (p.parent / "D3.prompt.txt").exists()
+        ]
+        self.assertEqual(sorted(metrics), [110, 187])
+
+    def test_d3_stop(self):
+        from unittest.mock import patch
+
+        d2 = self.make_d2()
+        for fault in ("modify", "number"):
+            with patch.dict(os.environ, FAULT=fault):
+                self.replay("--run", "--from-ds", d2, "--order", "D3", ok=False)
+        (d2 / "ds-review.json").write_text("{}")
+        self.replay("--run", "--from-ds", d2, "--order", "D3", ok=False)
+        self.replay("--run", "--order", "D3", ok=False)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertEqual((self.root / "chains").read_text(), "11")
+
+    def test_chain_calculations(self):
+        source = {(1, 1): "alpha=34, beta=0x1fUL, bits=0xff, width=65"}
+
+        def calc(expr):
+            return runner.chain.expression(expr, source, None, None)
+
+        a, b, c, d = ([1, 1, x] for x in ["34", "0x1f", "0xff", "65"])
+        self.assertEqual(calc(["and", ["xor", a, b], c]), 61)
+        self.assertEqual(calc(["mod", a, b]), 3)
+        self.assertEqual(calc(["shr", a, ["sub", a, b]]), 4)
+        for expr in [
+            ["shl", a, d],
+            ["sub", a, [1, 1, "4"]],
+            ["eq", a, [1, 1, "0x1"]],
+            ["div", a, ["sub", b, b]],
+            ["add", ["lt", b, a], c],
+        ]:
+            with self.assertRaises(ValueError):
+                calc(expr)
+
+    def test_chain_reject_uncovered_or_too_large(self):
+        (self.root / "memo").write_text("Alpha\nBeta extensions\n" + "x" * 14500 + "\n")
+        refs = [dict(file="memo", start=1, end=1, anchor="Alpha")]
+        plan = {
+            "pivots": [
+                dict(question=q, if_false="change", refs=[1]) for q in ["a", "b"]
+            ],
+            "checks": [],
+        }
+        packet, audit = runner.review.compile_packet(
+            self.root, refs, plan, "issue", all_refs=True
+        )
+        delta = {
+            "refs": [dict(file="memo", start=2, end=2, anchor="Beta", pivots=[1])],
+            "checks": [dict(pivot=1, expr=["count", "Alpha"])],
+            "unresolved": [],
+        }
+
+        def extend():
+            return runner.chain.extend(
+                self.root, {"memo"}, refs, packet, dict(audit), delta
+            )
+
+        with self.assertRaisesRegex(ValueError, "未决"):
+            extend()
+        delta["unresolved"] = [2]
+        self.assertEqual(json.loads(extend())["unresolved"], [2])
+        delta["refs"][0]["end"] = 3
+        with self.assertRaisesRegex(ValueError, "14000"):
+            extend()
+
+    def test_chain_generic(self):
+        (self.root / "records").write_text(
+            "base=12 units\nactual=0x10 units\ncount=3\n"
+        )
+        refs = [dict(file="records", start=1, end=1, anchor="base")]
+        plan = {
+            "pivots": [dict(question="口径一致吗", if_false="不可比较", refs=[1])],
+            "checks": [],
+        }
+        packet, audit = runner.review.compile_packet(
+            self.root, refs, plan, "intro", all_refs=True
+        )
+        delta = {
+            "refs": [dict(file="records", start=2, end=3, anchor="actual", pivots=[1])],
+            "checks": [
+                dict(
+                    pivot=1,
+                    expr=["mul", ["sub", [2, 2, "0x10"], [1, 1, "12"]], [2, 3, "3"]],
+                )
+            ],
+            "unresolved": [],
+        }
+
+        def extend():
+            return runner.chain.extend(
+                self.root, {"records"}, refs, packet, dict(audit), delta
+            )
+
+        self.assertEqual(json.loads(extend())["calculations"][0]["result"], 12)
+        for key, v in [("file", "../x"), ("anchor", "missing"), ("pivots", [9])]:
+            saved = delta["refs"][0][key]
+            delta["refs"][0][key] = v
+            with self.assertRaises(ValueError):
+                extend()
+            delta["refs"][0][key] = saved
+        for expr in [
+            ["eval", "x"],
+            ["add", [2, 2, "10"], [2, 3, "3"]],
+            ["count", "absent"],
+            ["div", [1, 1, "12"], ["sub", [1, 1, "12"], [1, 1, "12"]]],
+        ]:
+            delta["checks"][0]["expr"] = expr
+            with self.assertRaises(ValueError):
+                extend()
+        delta["checks"] = []
+        with self.assertRaises(ValueError):
+            extend()
+
     def test_d2_only(self):
         src = self.legacy()
         refs = json.loads((src / "ds-refs.json").read_text())
@@ -441,7 +624,9 @@ class Nova(unittest.TestCase):
             os.environ,
             HOME=str(self.root),
             PATH=str(self.root),
-            EXPECTED_ORDER="D" if "D" in args or "D2" in args else "CAB",
+            EXPECTED_ORDER="D"
+            if "D" in args or "D2" in args or "D3" in args
+            else "CAB",
         )
         result = subprocess.run(
             [sys.executable, str(HERE), *args],

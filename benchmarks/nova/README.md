@@ -36,6 +36,26 @@ python3 benchmarks/nova --from-ds "$D_DIR" --order D2 --run
 
 在新目录查看 D2.prompt.txt、D2.answer.txt 和 review.json。baseline_selected 和 selected 分别记录 D 与 D2 的引用编号。usage.json 继承历史 DS 和已有的 DS_review 统计。comparison.json 的 incremental_tokens 只统计新增 D2，不把历史 D 计入，也不计算跨批次差值。测试前可自行核对两次使用的 Codex CLI 版本和账户是否相同。
 
+### D3 · DS 自主补证，再由高级模型封闭复核
+
+只在显式指定 D3 时启用。latest-D2 选择本机状态目录下同题包、D2 状态为 ok 且 usage.json 修改时间最新的一次。终端打印具体路径。也可改为显式目录。默认 gpt-6-astra / medium，必须与 D2 配置一致。
+
+```bash
+# 仅核对旧文件与 D2 提示词，不调用模型，不能预判尚未生成的补证是否合格
+python3 benchmarks/nova --validate-only latest-D2 --order D3
+# 授权一次 Windows DSH 定向补证，校验通过后一次 WSL Codex D3
+python3 benchmarks/nova --from-ds latest-D2 --order D3 --run
+```
+
+首次运行要求 WSL 可调用 Windows PowerShell 和原来的 DSH。Windows PATH 不导入也能探测标准安装路径。不要加 --supplement-review。重复使用 latest-D2 会重新授权 DS 补证。
+
+1. 复核 D2 的原始输入哈希、题包、问题、完整引用和 Prompt 摘要。在 Windows 临时工作区提供题包原工程、旧 DS 报告、引用和问题清单，不复制历史答案、评分或复核建议。Windows DSH 自行找缺口，写 ds-chain.json。通用提示词见 [chain.py](chain.py)。模型仍可能受旧报告影响。临时工作区不能替代操作系统隔离。
+2. 原引用保持原编号。DS 新增 1–12 段，每段至少一行新增原文，逐段标注问题编号。每个问题要么有关联证据，要么列入 unresolved，可以两者兼有。关联表示需要审核，不保证证据链完整。程序仅从固定清单重取原文，检查锚点与行号，拒绝文件修改、替换问题和多余输出。links-v1 扩展包上限 14000 字符（不含公共题干与指令），避免挤掉 D2 原文；超限停止。
+3. 至少 1 项、最多 8 项本地核算。DS 提供表达式，不能填写结果。叶节点指定引用号、文件行号及原始数字串。支持十进制、0x 十六进制、最多四层算术、位运算和比较。整数中间结果限制为 128 位，不模拟自动溢出。非数值材料可核算全清单包含指定原文字串的行数，大小写敏感。核算不能证明字段语义、单位、动态执行或没有其他路径。禁止执行模型生成的代码。
+4. Astra 仅收到原始问题、冻结的 D2 证据和关键问题、补充原文、关联编号、未决标记与核算结果。不挂工程检索，不发送 DS 报告或已有答案。核算失败不启动 Astra，不自动重试。DS 补证质量与闭卷判断质量应分开审核。D3 同时改变证据、计算和输入上限，不能只凭其与 D2 的差异归因于某一项。
+
+看新目录中的 chain-job.txt、ds-chain.json、review.json、D3.prompt.txt、D3.answer.txt、usage.json 和 comparison.json。DS_chain 与 D3 分开计量，incremental_tokens 仅合计本次新增调用，数据不全时仍为 null。历史 D2 不进入合计。若 DS 补证通过后 Codex 失败，可将 latest-D2 换成新 D3 结果目录，复用已存的 ds-chain.json，仅重试 Codex。可先用 --validate-only 指向该目录做完整离线校验。不要编辑原件。
+
 ### 用旧调查补生成关键问题
 
 如果原目录还没有 ds-review.json，可明确授权一次 Windows DSH 补生成和一次 WSL Codex D。需要 Windows 互操作和原来的 DSH 登录配置。已有合格清单时请使用上方单独 D 的命令。

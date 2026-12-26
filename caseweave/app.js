@@ -1,0 +1,111 @@
+"use strict";
+const $=id=>document.getElementById(id);
+const token=location.hash.slice(1)||sessionStorage.cw;
+if(location.hash){sessionStorage.cw=token;history.replaceState(null,'','/')}
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const usd=n=>'$'+(n/100).toFixed(2);
+const states={pending:"待审批",running:"运行中",done:"已完成",failed:"失败",rejected:"已退回"};
+const modes={investigate:"定向研究",plan:"问题拆解",diagnose:"故障诊断",challenge:"独立质疑",decide:"方案决策",synthesize:"综合分支"};
+const options=obj=>Object.entries(obj).map(([k,v])=>'<option value="'+esc(k)+'">'+esc(v)+'</option>').join('');
+const tag=s=>'<span class="tag '+esc(s)+'">'+states[s]+'</span>';
+const block=t=>'<pre>'+esc(t)+'</pre>';
+let book,cur,tab=0,timer,busy=false,seq=0;
+function toast(s){$('toast').hidden=false;$('toast').textContent=s;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,4200)}
+async function api(action,params={}){
+ const res=await fetch('/api',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action,...params})});
+ const data=await res.json();if(!res.ok)throw Error(data.error);return data;
+}
+window.onunhandledrejection=e=>toast(e.reason.message);
+function visible(){return book.rows.filter(x=>(!$('project').value||x.project===$('project').value)&&(!$('filter').value||x.status===$('filter').value))}
+function list(){
+ let rows=visible();
+ $('count').textContent=rows.length+' 项';
+ $('list').innerHTML=rows.map(r=>'<button data-id="'+r.id+'" class="'+(cur?.id===r.id?'active':'')+'"><span class="line"><small>'+esc(r.project)+' / '+esc(r.issue)+'</small>'+tag(r.status)+'</span>'+esc(r.summary)+'<br><time>'+r.created.slice(5,16).replace('T',' ')+' · '+(r.engine||modes[r.mode])+'</time></button>').join('')||'<p>当前筛选下没有记录</p>';
+}
+function link(id){let a=book.rows.find(x=>x.id===id);return '<button class="link" data-id="'+id+'">'+esc(a?.summary||id.slice(0,8))+' ↗</button>'}
+async function openItem(id,reset=true){
+ let s=++seq;let r=id?await api('detail',{id}):null;
+ if(s!==seq)return;
+ cur=r;if(reset)tab=0;list();render();
+}
+async function refresh(force=false){
+ let p=$('project').value;
+ book=await api('list');let b=book.budget;
+ $('badge').textContent=book.demo?'离线演示 · 模拟费用':'本机审计';
+ $('budget').innerHTML='<div class="line"><small>本月可用预留额度</small><small>'+b.month+'</small></div><b>'+usd(b.remaining)+'</b> <small>/ '+usd(b.limit)+'</small><progress max="'+(b.limit||1)+'" value="'+(b.paid+b.held)+'"></progress><div class="line"><small>已对账 '+usd(b.paid)+'</small><small>待对账 '+usd(b.held)+'</small></div>';
+ $('project').innerHTML='<option value="">全部项目</option>'+options(Object.fromEntries(book.projects.map(v=>[v,v])));
+ $('project').value=p;
+ if(force||!cur||cur.status==='running'||(cur.status!==book.rows.find(x=>x.id===cur.id)?.status))await openItem(cur?.id||visible()[0]?.id,!cur);else list()
+}
+function content(r){
+ if(tab===1)return block(r.prompt);
+ if(tab===2)return r.events.map(e=>'<h3>'+esc(e.actor)+' · '+esc(e.action)+'</h3><time>'+esc(e.at)+'</time>'+block(e.body)).join('')+'<p class="mono">ticket '+r.id+'<br>session '+esc(r.session||'—')+'</p>'+(r.usage?block(r.usage):'');
+ const ids=JSON.parse(r.inputs);
+ return (r.impact?'<h3>对决策的影响</h3><div class="panel">'+esc(r.impact)+'</div>':'')+
+ (ids.length?'<h3>引用分支 · '+ids.length+'</h3><div class="row">'+ids.map(link).join('')+'</div><details><summary>查看提交时的完整分支快照</summary>'+block(r.prompt)+'</details>':'')+
+ (r.parent?'<h3>续接会话</h3>'+link(r.parent):'')+
+ (r.evidence?'<h3>原文快照</h3>'+block(r.evidence):'')+
+ (r.reply?'<h3>'+(r.status==='rejected'?'退回原因':'结果与记录')+'</h3>'+block(r.reply):'')+
+ r.events.filter(e=>e.action.startsWith('验证')||e.action==='人工复核').map(e=>'<h3>'+esc(e.action)+'</h3>'+block(e.body)).join('')+
+ (!ids.length&&!r.evidence&&!r.reply?'<p>此次只提交问题，打开「请求全文」查看。</p>':'');
+}
+function render(){
+ const r=cur;let d=$('detail');
+ if(!r){d.innerHTML='<h1>开始一次调查</h1><p>在 DSH Web 中提交材料，或点「主动咨询」直接提问。未注册项目时先运行 caseweave add 项目名 绝对路径。</p>';return}
+ let pending=r.status==='pending';
+ let pay=['failed','done'].includes(r.status)&&r.engine!=='DSH'&&r.actual==null;
+ d.innerHTML='<div class="line"><div class="row"><b>'+esc(r.project)+' / '+esc(r.issue)+'</b><span class="tag">'+modes[r.mode]+'</span>'+tag(r.status)+'</div><div class="row"><button id="copy">复制票号</button><button id="export">导出 JSON ↓</button></div></div><h1>'+esc(r.question)+'</h1><div class="mono">'+esc(r.created.replace('T',' '))+' · '+r.id.slice(0,8)+' · '+esc(r.engine||'未调用')+' '+esc(r.model)+'</div>'+
+ '<div class="tabs">'+['证据与结果','请求全文','审计记录 · '+r.events.length].map((x,i)=>'<button class="'+(i===tab?'active':'')+'" data-tab="'+i+'">'+x+'</button>').join('')+'</div><div id="content">'+content(r)+'</div><div class="decision">'+
+ (pending?'<h2>本次咨询</h2><div class="filters"><label>客户端<select id="engine">'+options(r.original?{[r.original]:r.original}:{codex:"Codex",claude:"Claude Code"})+'</select></label><label>模型 ID<input id="model" placeholder="使用 CLI 默认模型"></label><label>预留美元<input id="money" type="number" min="0.01" step="0.01" value="3.00"></label></div><label><input type="checkbox" id="scope" '+(r.parent?'checked disabled':'')+'> 在项目目录运行，可继续读取源码和文件</label><div class="mono">'+esc(r.root)+'</div><p>默认使用临时目录。CLI 可能加载本机配置与上下文。预留金额不等于供应商硬限额。</p>':
+ (pay?'<label>本次实际费用（美元，按账单登记）<input type="number" min="0" step="0.01" id="money" placeholder="0.00"></label>':
+ r.actual!=null?'<p>已登记 '+usd(r.actual)+'</p>':r.status==='running'?'<p>正在等待 CLI 返回，页面会自动更新。</p>':''))+
+ '<textarea aria-label="备注" placeholder="复核意见、判断变更或退回原因" id="note" rows="2"></textarea><div class="row"><button id="noteBtn">追加意见</button>'+
+ (pending?'<button id="reject">退回补证</button><button class="primary" id="run">'+(book.demo?'模拟批准':'批准并调用一次')+'</button>':(pay?'<button class="primary" id="settle">登记费用</button>':'')+(r.session&&r.status==='done'?'<button id="follow">续接本会话</button>':''))+'</div></div>';
+ $('copy').onclick=async()=>{await navigator.clipboard.writeText(r.id);toast('已复制，回 DSH 用 review_result 查询')};
+ $('export').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));a.download=r.project+'-'+r.issue+'-'+r.id.slice(0,8)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)};
+ $('noteBtn').onclick=()=>act('note');
+ if(pending){
+ $('reject').onclick=()=>act('reject');
+ $('run').onclick=()=>{let engine=$('engine').value;if(confirm((book.demo?'离线模拟':'真实调用')+' · '+engine+' · '+($('model').value||'默认模型')+'\n'+r.project+' / '+r.issue+' · '+($('scope').checked?'项目目录':'临时目录')+'\n预留 $'+$('money').value+'。确认已检查请求全文和数据授权？'))act(engine)}
+ }
+ if(pay)$('settle').onclick=()=>act('settle');
+ if($('follow'))$('follow').onclick=()=>draft(r.id);
+}
+async function act(action){
+ if(busy)return;busy=true;
+ try{
+ let money=$('money')?.value;
+ if(['settle','claude','codex'].includes(action)&&!/^\d+(\.\d{1,2})?$/.test(money))throw Error('请正确填写金额');
+ await api(action,{id:cur.id,amount:money?Math.round(Number(money)*100):0,note:$('note').value,model:$('model')?.value.trim(),scope:$('scope')?.checked?'workspace':'brief'});
+ await refresh(true);toast('已记录')
+ }finally{busy=false}
+}
+let parentID='';
+function branches(){
+ let rows=book.rows.filter(r=>r.project===$('dp').value&&r.issue===$('di').value&&r.status==='done');
+ $('branches').innerHTML=parentID?'<p>已选择原工作区会话。仅补充新问题和新材料。</p>':rows.map(r=>'<label><input type="checkbox" value="'+r.id+'" '+(r.id===cur?.id?'checked':'')+'> '+esc(r.summary)+'</label>').join('')
+}
+function draft(parent=''){
+ if(!book.projects.length)return toast('请先运行 caseweave add 注册项目');
+ parentID=parent;
+ $('dp').innerHTML=options(Object.fromEntries(book.projects.map(v=>[v,v])));
+ $('dp').value=cur?.project||$('project').value||book.projects[0];$('di').value=cur?.issue||'';
+ $('dp').disabled=$('di').disabled=!!parentID;
+ $('dm').innerHTML=options(modes);$('dq').value='';branches();$('dialog').showModal()
+}
+$('form').onsubmit=async e=>{
+ e.preventDefault();if(busy)return;busy=true;
+ try{
+ let inputs=Array.from(document.querySelectorAll('#branches input:checked')).map(i=>i.value);
+ let v=await api('draft',{project:$('dp').value,issue:$('di').value,mode:$('dm').value,question:$('dq').value,inputs,parent:parentID});
+ $('dialog').close();$('project').value='';$('filter').value='';await refresh();await openItem(v.id);$('detail [data-tab="1"]').click()
+ }finally{busy=false}
+};
+$('close').onclick=()=>$('dialog').close();$('new').onclick=()=>draft();
+$('dp').onchange=branches;$('di').oninput=branches;
+$('project').onchange=$('filter').onchange=()=>openItem(visible()[0]?.id);
+document.onclick=e=>{
+ let btn=e.target.closest('[data-id]');if(btn){openItem(btn.dataset.id);return}
+ let t=e.target.dataset.tab;if(t!==undefined){tab=Number(t);document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===t));$('content').innerHTML=content(cur)}
+};
+$('refresh').onclick=()=>refresh(true);refresh();setInterval(()=>{if(!busy&&!$('dialog').open&&!$('note')?.value)refresh()},6000);

@@ -1,0 +1,153 @@
+"""Offline regression tests. All command-line model clients are stand-ins."""
+
+import asyncio
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+spec = importlib.util.spec_from_file_location("runner", HERE / "__main__.py")
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+FAKE = r"""
+import sys,json,os,base64
+from pathlib import Path
+what=Path(sys.argv[0]).name
+home=Path.home()
+def emit(**keys):print(json.dumps(keys))
+if what=="wslpath":
+    print(sys.argv[-1])
+elif what=="powershell.exe":
+    script=base64.b64decode(sys.argv[-1]).decode("utf-16le")
+    if 'ConvertTo-Json' in script:
+        emit(temp=str(home),version='dsh-test',launcher='dsh.cmd')
+    elif '--help' in script:
+        print('--approval-policy')
+    else:
+        assert 'workspace-write' in script and 'auth-overlay.yml' in script
+        path=next(home.glob('nova-*/testbed'))
+        (path/'ds-report.md').write_text("DO_NOT_LEAK_123")
+        refs=[dict(file='ISSUE.md',start=1,end=1,anchor="Nova")]
+        if os.getenv('FAULT')=='refs':refs[0]['file']='ds-report.md'
+        (path/'ds-refs.json').write_text(json.dumps(refs))
+        for i in range(2):
+            emit(type="status",phase="step_end",usage=dict(inputTokens=40,cacheReadTokens=8,outputTokens=5,totalTokens=45))
+        emit(type="thinking",text="never-save-this")
+        emit(type="final",text="done")
+elif what=="codex":
+    if "exec" not in sys.argv:print("test version");sys.exit()
+    assert 'gpt-6-astra' in sys.argv and 'resume' not in sys.argv
+    prompt=sys.stdin.read()
+    log=home/'calls'
+    index=len(log.read_text().splitlines()) if log.exists() else 0
+    assert ('DO_NOT_LEAK_123' in prompt)==(index==0)
+    args=json.loads(next(x for x in sys.argv if x.startswith("mcp_servers.nova.args=")).split("=",1)[1])
+    assert not (Path(args[1])/'ds-report.md').exists()
+    assert 'Nova R7' in prompt
+    with log.open('a') as f:print(os.getcwd(),file=f)
+    emit(type="turn.started")
+    emit(type="item.completed",item=dict(type="mcp_tool_call",status="completed"))
+    emit(type="item.completed",item=dict(type="agent_message",text="test answer"))
+    emit(type="turn.completed",usage=dict(input_tokens=100,cached_input_tokens=40,output_tokens=10,reasoning_output_tokens=3))
+    if os.getenv('FAULT')=='codex':sys.exit(1)
+"""
+
+
+class Nova(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="含 空格 ")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ("powershell.exe", "wslpath", "codex"):
+            p = self.root / name
+            p.write_text("#!" + sys.executable + "\n" + FAKE)
+            p.chmod(0o700)
+
+    def launch(self, flag="--run", fault=""):
+        env = dict(
+            os.environ,
+            HOME=str(self.root),
+            PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+            FAULT=fault,
+        )
+        p = subprocess.run(
+            [sys.executable, str(HERE), flag], env=env, capture_output=True, text=True
+        )
+        self.assertEqual(p.returncode == 0, not fault, p.stderr + p.stdout)
+
+    def test_workflow(self):
+        self.launch("--check")
+        self.assertFalse((self.root / "calls").exists())
+        self.launch()
+        self.assertEqual(len(set((self.root / "calls").read_text().splitlines())), 2)
+        out = next(self.root.rglob("usage.json"))
+        d = json.loads(out.read_text())
+        self.assertEqual(d["DS"]["total"], 90)
+        self.assertIsNone(d["DS"]["reasoning"])
+        self.assertEqual(d["A"]["total"], 110)
+        self.assertEqual(d["B"]["reasoning"], 3)
+        self.assertNotIn("never-save-this", out.read_text())
+        self.assertIn("独立判断", (out.parent / "B.prompt.txt").read_text())
+
+    def test_bad_ref(self):
+        self.launch(fault="refs")
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_failure_accounted(self):
+        self.launch(fault="codex")
+        d = json.loads(next(self.root.rglob("usage.json")).read_text())
+        self.assertEqual(d["A"]["status"], "failed")
+        self.assertEqual(d["A"]["total"], 110)
+        self.assertNotIn("B", d)
+
+    def test_missing_usage(self):
+        u, _ = runner.summarize(
+            "\n".join(
+                json.dumps(dict(type="status", phase="step_end", usage=step))
+                for step in [
+                    dict(inputTokens=10, reasoningTokens=0),
+                    dict(inputTokens=4),
+                ]
+            ),
+            True,
+        )
+        self.assertEqual(u["input"], 14)
+        self.assertIsNone(u["reasoning"])
+        self.assertIsNone(u["total"])
+
+    def test_real_search(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        manifest = runner.fixture(self.root)
+        self.assertEqual(len(manifest), 243)
+
+        async def probe():
+            server = StdioServerParameters(
+                command=sys.executable,
+                args=[str(HERE / "search.py"), str(self.root / "testbed")],
+            )
+            async with (
+                stdio_client(server) as streams,
+                ClientSession(*streams) as client,
+            ):
+                await client.initialize()
+                r = await client.call_tool(
+                    "grep", dict(terms=["GPU_STALL"], prefix="logs/")
+                )
+                self.assertIn("32858", r.content[0].text)
+                r = await client.call_tool("read", dict(paths=["../job.txt"]))
+                self.assertIn("Missing", r.content[0].text)
+
+        asyncio.run(probe())
+
+
+if __name__ == "__main__":
+    unittest.main()

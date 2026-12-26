@@ -114,6 +114,31 @@ DS 默认目标为 120 次工具调用、150 万已观测 token，提前满足�
 
 已有完整补证时，可把命令中的 latest-D2 换为该 E3 结果目录。先 --validate-only 校验，再按需 --run 仅复审。未修复的 search 缺口仍会阻止复审。重新指定 D2 会发起新调查。comparison.json 的 incremental_tokens 只计本次新增调用，review_total 合计 D2 初审和 E3 复审。用量不完整时对应合计保留 null。
 
+### E4 · 持久化证据库、独立审核、定向补证与分级 RCA
+
+从成功完成的 E3 目录开始。latest-E3 选择同题包最新成功 E3；本机须保留原始结果目录和 testbed。Windows DSH 需要 WSL 互操作，可保留 appendWindowsPath=false。新调查最多两次独立 Windows DSH 进程和一次 WSL Codex 封闭终审。客户端内部可能发起多个计费请求。
+
+```bash
+# 离线核对历史材料并试建证据库，不调用模型
+python3 benchmarks/nova --validate-only latest-E3 --order E4 --model gpt-6-astra
+# 单独运行 E4
+python3 benchmarks/nova --from-ds latest-E3 --order E4 --model gpt-6-astra --run
+```
+
+**证据库**　重新验证 E3，另查本机最新成功 D3 和 E。可选组不存在，或其模型、D2 提示词摘要、调查报告摘要与 E3 不匹配时跳过；已选组的原文、清单或提示词校验失败则停止。E2 沿用 E 的补证，不重复导入。按题包、文件摘要和行号去重，保留原文、位置与各批次编号映射，例如 E:E25 和 D3:E25 可指向不同材料。重叠区间在 aliases 中可对应多个编号。E3 原始编号优先。不同任务编号和问题序号独立。
+
+每次在本机新结果目录保存 bank-seed.json、evidence-bank.json 和 run.json。前者保存重建输入，中间文件为包括定向补证的证据快照，后者记录来源、摘要和本轮付费阶段。快照可按目录复用，无共享数据库，不改正式账本。bank.json 是两轮 DS 使用的补证前视图。只从可信本地目录导入，摘要用于发现变化。
+
+**独立审核**　新进程和临时工作区内只附加 bank.json，保留问题、DS 路径、计算与任务，不提供旧 Astra 答案或 DS 全文。ds-audit.json 每个问题只报一项，包含引用、发现、状态和缺口。ready 表示依据足够，external 表示缺外部观测或实验，只有 search 会汇总进 requests.json。
+
+**定向补证**　有 search 时用另一临时工作区和独立进程核对缺口。ds-target.json 每项可用旧依据或提交新原文（共至多 12 段，逐段校验位置和锚点）。未解决的外部缺口保留。仍有 search、无效引用或输入被改动均停止，不递归，不自动重试。核验原文不能证明其语义或推断成立。
+
+**终审**　E4.prompt.txt 只发送题面、问题、去重原文、核算和审核/补证意见，不挂工程工具。E4.answer.txt 保留完整答复。rca.json 单列候选、位置、等级、依据、缺口、竞争解释与可证伪验证。demonstrated 要求无关键缺口和未知判决；strong_inference 为强推断，conditional 为有前提的候选，insufficient 表示证据不足以排序。后三档均须给出缺失材料。等级由模型判断，本地只校验结构、引用与一致性。
+
+默认每次 DS 目标 120 次工具调用和 150 万已观测 token。显式 --ds-tool-limit、--ds-token-limit 对每次 DS 返回后的复审分别设门槛，不实时截断。--strict-usage 拒绝总量缺失。新增证据和说明默认 --delta-chars 5000，终审完整提示词上限 18000 字符，超限停止。usage.json 单列历史和本轮阶段。comparison.json 的 incremental_tokens 只计本轮新调用，codex_total 仅计 E4 终审，review_total 另含历史 D2 初审，工作流统计包括用到的历史 DS 阶段，不含 D3/E/E3 的最终答案成本。缺失保留 null。E4 共享既有证据，不能视为独立盲样。
+
+**恢复**　把命令中的 latest-E3 换成已有 E4 目录，先用 --validate-only 检查。--run 会重建快照，复用已保存并通过校验的审核与补证，只运行缺少的必要阶段及一次新终审。若只有审核且仍需补证，会调用 DSH。若补证后仍为 search，重复使用同一目录不会消除缺口。重新指定 E3 将发起新审核。
+
 ### 用旧调查补生成关键问题
 
 如果原目录还没有 ds-review.json，可明确授权一次 Windows DSH 补生成和一次 WSL Codex D。需要 Windows 互操作和原来的 DSH 登录配置。已有合格清单时请使用上方单独 D 的命令。

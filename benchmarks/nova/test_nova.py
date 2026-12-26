@@ -33,6 +33,27 @@ elif what=="powershell.exe":
     else:
         assert 'workspace-write' in script and 'auth-overlay.yml' in script
         path=next(home.glob('nova-*/testbed'))
+        if (path/"bank.json").exists():
+            assert not list(path.rglob("*.answer.txt")) and not (path/"ds-report.md").exists()
+            assert "private verdict" not in (path/"bank.json").read_text()
+            fault=os.getenv("FAULT")
+            target=(path/"requests.json").exists()
+            with (home/"vaultcalls").open("a") as f:f.write("T" if target else "A")
+            emit(type="status",phase="step_end",usage=dict(totalTokens=60 if target else 50))
+            if target:
+                assert not (path/"ds-audit.json").exists()
+                assert len(json.loads((path/"requests.json").read_text()))==1
+                name="ds-target.json"
+                status="search" if fault=="search_more" else "found"
+                data=dict(id=1,refs=[1],add=[],status=status,finding="target result")
+                if fault=="bad_target":data["refs"]=[999]
+            else:
+                name="ds-audit.json"
+                data=dict(id=1,refs=[1],status="external" if fault=="external" else "search",need="test",finding="gap")
+                if fault=="bad_audit":data["id"]=3
+                if fault=="mutate":(path/"bank.json").write_text("{}")
+            (path/name).write_text(json.dumps({"items":[data]}))
+            sys.exit()
         if (path/"dispatch.json").exists():
             assert not any((path/n).exists() for n in ["D2.answer.txt","ds-report.md","ds-review.json","review.json"])
             assert (path/"ds-refs.json").is_file()
@@ -110,7 +131,7 @@ elif what=="codex":
     index=len(log.read_text().splitlines()) if log.exists() else 0
     arm=os.environ['EXPECTED_ORDER'][index]
     assert ('DO_NOT_LEAK_123' in prompt)==(arm=='A')
-    assert ('独立判断' in prompt)==(arm=='B')
+    assert ('独立判断' in prompt)==(arm=='B' or 'strong_inference' in prompt)
     assert '仅返回 JSON 对象' in prompt
     if arm=='C': assert 'snapshot' not in prompt
     if arm=='D':
@@ -118,6 +139,13 @@ elif what=="codex":
         assert 'mcp_servers={}' in sys.argv and '禁止调用工具' in prompt
         with log.open('a') as f:print(os.getcwd(),file=f)
         emit(type="turn.started")
+        if "strong_inference" in prompt:
+            assert "private verdict" not in prompt
+            grade=dict(candidate="candidate",location="file",grade="conditional",refs=[1],missing=["trace"],alternatives=["alternative"],verification="test")
+            if os.getenv("FAULT")=="bad_grade":grade["grade"]="demonstrated"
+            emit(type="item.completed",item=dict(type="agent_message",text=json.dumps(dict(answer="sample",rca=grade,followups=[],verdicts=[dict(status="refute",refs=[1])]))))
+            emit(type="turn.completed",usage=dict(input_tokens=100,output_tokens=10))
+            sys.exit()
         emit(type="item.completed",item=dict(type="agent_message",text=json.dumps(dict(answer="E1",followups=[],verdicts=[dict(status="support",refs=[1])]*(1 if "测试前提" in prompt else 3)))))
         emit(type="turn.completed",usage=dict(input_tokens=100,output_tokens=10))
         sys.exit()
@@ -208,6 +236,142 @@ class Nova(unittest.TestCase):
         (self.root / "calls").unlink()
         (self.root / "powershell.exe").unlink()
         return next(self.root.rglob("E.prompt.txt")).parent
+
+    def e4_source(self):
+        src = self.initial()
+        self.replay("--run", "--from-ds", src, "--order", "E3")
+        (self.root / "calls").unlink()
+        dst = next(self.root.rglob("E3.prompt.txt")).parent
+        (dst / "E3.answer.txt").write_text("DO_NOT_LEAK_123")
+        return dst
+
+    def test_e4_two_roles_and_resume(self):
+        src = self.e4_source()
+        self.replay("--validate-only", src, "--order", "E4")
+        self.assertFalse((self.root / "vaultcalls").exists())
+        self.replay("--run", "--from-ds", "latest-E3", "--order", "E4")
+        dst = next(self.root.rglob("E4.prompt.txt")).parent
+        self.assertEqual((self.root / "vaultcalls").read_text(), "AT")
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+        self.assertEqual(
+            json.loads((dst / "rca.json").read_text())["grade"], "conditional"
+        )
+        metrics = json.loads((dst / "comparison.json").read_text())
+        self.assertEqual(
+            (metrics["incremental_tokens"], metrics["review_total"]), (220, 220)
+        )
+        (self.root / "powershell.exe").unlink()
+        (self.root / "calls").unlink()
+        self.replay("--validate-only", dst, "--order", "E4")
+        self.replay("--run", "--from-ds", dst, "--order", "E4")
+        other = next(
+            p.parent for p in self.root.rglob("E4.prompt.txt") if p.parent != dst
+        )
+        self.assertEqual(
+            (dst / "E4.prompt.txt").read_bytes(), (other / "E4.prompt.txt").read_bytes()
+        )
+        self.assertEqual(
+            json.loads((other / "comparison.json").read_text())["incremental_tokens"],
+            110,
+        )
+        (dst / "bank-seed.json").write_text("{}")
+        self.replay("--validate-only", dst, "--order", "E4", ok=False)
+
+    def test_e4_skip_target(self):
+        from unittest.mock import patch
+
+        src = self.e4_source()
+        with patch.dict(os.environ, FAULT="external"):
+            self.replay("--run", "--from-ds", src, "--order", "E4")
+        self.assertEqual((self.root / "vaultcalls").read_text(), "A")
+        dst = next(self.root.rglob("E4.prompt.txt")).parent
+        self.assertEqual(
+            json.loads((dst / "comparison.json").read_text())["incremental_tokens"], 160
+        )
+
+    def test_e4_stop(self):
+        from unittest.mock import patch
+
+        src = self.e4_source()
+        for fault in ("bad_audit", "bad_target", "search_more", "mutate"):
+            with patch.dict(os.environ, FAULT=fault):
+                self.replay("--run", "--from-ds", src, "--order", "E4", ok=False)
+        self.assertFalse((self.root / "calls").exists())
+        with patch.dict(os.environ, FAULT="bad_grade"):
+            self.replay("--run", "--from-ds", src, "--order", "E4", ok=False)
+        self.assertFalse(list(self.root.rglob("rca.json")))
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+
+    def test_e4_budget_checkpoint(self):
+        src = self.e4_source()
+        self.replay(
+            "--run",
+            "--from-ds",
+            src,
+            "--order",
+            "E4",
+            "--ds-token-limit",
+            "49",
+            ok=False,
+        )
+        self.assertFalse((self.root / "calls").exists())
+        dst = next(self.root.rglob("ds-audit.json")).parent
+        self.replay("--run", "--from-ds", dst, "--order", "E4")
+        self.assertEqual((self.root / "vaultcalls").read_text(), "AT")
+        resumed = next(self.root.rglob("E4.prompt.txt")).parent
+        self.assertEqual(
+            json.loads((resumed / "comparison.json").read_text())["incremental_tokens"],
+            170,
+        )
+
+    def test_e4_grade_contract(self):
+        rca = dict(
+            candidate="input",
+            location="source",
+            grade="demonstrated",
+            refs=[1],
+            missing=[],
+            alternatives=["other"],
+            verification="replay",
+        )
+
+        def valid(status):
+            return runner.vault.valid_grade(
+                json.dumps(dict(rca=rca, verdicts=[dict(status=status, refs=[1])])),
+                dict(selected=[1]),
+            )
+
+        self.assertTrue(valid("support"))
+        self.assertFalse(valid("unknown"))
+        rca["missing"] = ["observation"]
+        self.assertFalse(valid("support"))
+        for grade in ("strong_inference", "conditional", "insufficient"):
+            rca["grade"] = grade
+            self.assertTrue(valid("unknown"))
+        rca["refs"] = [2]
+        self.assertFalse(valid("unknown"))
+
+    def test_e4_bank_overlap(self):
+        import hashlib
+
+        content = "line one\nline two\nline three"
+        (self.root / "notes").write_text(content)
+        b = runner.vault.Bank(
+            self.root,
+            {"notes": hashlib.sha256(content.encode()).hexdigest()},
+            "archive",
+            "baseline",
+        )
+        a = dict(file="notes", start=1, end=2, anchor="line two")
+        b.add("X:1", a)
+        self.assertEqual(b.add("Y:1", dict(a, start=2, end=3)), ([1, 2], True))
+        self.assertEqual(b.add("Z:1", a), ([1], False))
+        self.assertEqual(len(b.locations), 3)
+        self.assertEqual(b.view()["2"], ["notes", "3 line three"])
+        with self.assertRaises(ValueError):
+            b.add("bad", dict(a, file="../notes"))
+        with self.assertRaises(ValueError):
+            b.add("bad", dict(a, anchor="wrong"))
 
     def test_e3_only(self):
         src = self.initial()
@@ -1025,6 +1189,7 @@ class Nova(unittest.TestCase):
             or "E" in args
             or "E2" in args
             or "E3" in args
+            or "E4" in args
             else "CAB",
         )
         result = subprocess.run(

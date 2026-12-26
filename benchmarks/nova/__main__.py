@@ -25,10 +25,11 @@ from caseweave.handoff import FORMAT
 import chain
 import dispatch
 import evidence_plan
+import vault
 
 DISPATCH_ARMS = ("E", "E2", "E3")
 CHAIN_ARMS = ("D3", *DISPATCH_ARMS)
-SINGLE_ARMS = ("D2", *CHAIN_ARMS)
+SINGLE_ARMS = ("D2", *CHAIN_ARMS, "E4")
 CLOSED_ARMS = ("D", *SINGLE_ARMS)
 ORDERS = ("ABC", "ACB", "BAC", "BCA", "CAB", "CBA")
 
@@ -411,14 +412,22 @@ def comparison(results):
     stages = [k for k in ("A", "B", "C", *CLOSED_ARMS) if k in results]
     extra = [
         k
-        for k in ("DS_review", "DS_chain", "D2_initial", "DS_dispatch")
+        for k in (
+            "DS_review",
+            "DS_chain",
+            "D2_initial",
+            "DS_dispatch",
+            "DS_prior_D3",
+            "DS_prior_E",
+            *vault.STAGES,
+        )
         if k in results
     ]
     return {
         "codex_total": total(stages),
         **(
             {"review_total": total(["D2_initial", stages[0]])}
-            if len(stages) == 1 and stages[0] in DISPATCH_ARMS
+            if len(stages) == 1 and stages[0] in (*DISPATCH_ARMS, "E4")
             else {}
         ),
         "experiment_total": total(["DS", *extra, *stages]),
@@ -482,6 +491,12 @@ def save(out, results):
             )
         elif meta.get("from_ds"):
             metrics["incremental_tokens"] = metrics["codex_total"]
+        if order == "E4":
+            fresh = [results[k]["total"] for k in [*meta["new_ds"], "E4"]]
+            metrics["incremental_tokens"] = None if None in fresh else sum(fresh)
+            metrics["reused_stages"] = [
+                k for k in results if k not in (*meta["new_ds"], "E4")
+            ]
         write(out / "comparison.json", metrics)
         print(
             "Codex 合计",
@@ -656,31 +671,50 @@ def latest_completed(arm):
 
 def investigate_links(out, manifest, results, budget=None):
     stage = "DS_dispatch" if budget else "DS_chain"
-    tmp, version = windows.probe()
-    meta = json.loads((out / "run.json").read_text())
-    meta.update(chain_dsh=version, chain_origin="new")
-    write(out / "run.json", meta)
+    inputs = (
+        ("dispatch.json", "ds-refs.json")
+        if budget
+        else ("ds-report.md", "ds-refs.json", "ds-review.json")
+    )
     instructions = chain.JOB
     if budget:
+        arm = json.loads((out / "run.json").read_text())["order"]
         instructions = (
-            evidence_plan.job(budget) if meta["order"] == "E3" else dispatch.job(budget)
+            evidence_plan.job(budget) if arm == "E3" else dispatch.job(budget)
         )
-    (out / "chain-job.txt").write_text(instructions, encoding="utf8")
+    run_dsh(
+        out,
+        manifest,
+        results,
+        stage,
+        inputs,
+        instructions,
+        "ds-chain.json",
+        "chain-job.txt",
+    )
+
+
+def run_dsh(out, manifest, results, stage, inputs, instructions, output, job_name):
+    tmp, version = windows.probe()
+    meta = json.loads((out / "run.json").read_text())
+    if stage in vault.STAGES:
+        meta["new_ds"].append(stage)
+        meta.setdefault("dsh_versions", {})[stage] = version
+    else:
+        meta.update(chain_dsh=version, chain_origin="new")
+    write(out / "run.json", meta)
+    (out / job_name).write_text(instructions, encoding="utf8")
     with tempfile.TemporaryDirectory(dir=tmp, prefix="nova-") as name:
         win = Path(name).resolve()
         folder = win / "testbed"
         shutil.copytree(out / "testbed", folder)
         hashes = dict(manifest)
-        for n in (
-            ("dispatch.json", "ds-refs.json")
-            if budget
-            else ("ds-report.md", "ds-refs.json", "ds-review.json")
-        ):
+        for n in inputs:
             shutil.copyfile(out / n, folder / n)
             hashes[n] = meta["input_sha256"][n]
-        shutil.copyfile(out / "chain-job.txt", win / "job.txt")
+        shutil.copyfile(out / job_name, win / "job.txt")
         shutil.copyfile(HERE / "auth-overlay.yml", win / "auth-overlay.yml")
-        print("Windows DSH 定向补证，仅写 ds-chain.json", flush=True)
+        print(f"Windows DSH {stage}，仅写 {output}", flush=True)
         try:
             run = windows.run(win, False)
         except subprocess.TimeoutExpired as err:
@@ -711,14 +745,12 @@ def investigate_links(out, manifest, results, budget=None):
                 for x in folder.rglob("*")
                 if x.is_file() or x.is_symlink()
             }
-            == set(hashes) | {"ds-chain.json"},
+            == set(hashes) | {output},
             "补证输出缺失或有额外文件",
         )
-        text = checked_output(folder, "ds-chain.json")
-        (out / "ds-chain.json").write_text(text, encoding="utf8")
-        meta["input_sha256"]["ds-chain.json"] = hashlib.sha256(
-            text.encode()
-        ).hexdigest()
+        text = checked_output(folder, output)
+        (out / output).write_text(text, encoding="utf8")
+        meta["input_sha256"][output] = hashlib.sha256(text.encode()).hexdigest()
         write(out / "run.json", meta)
 
 
@@ -923,6 +955,19 @@ def evaluate(
     if validate_only:
         print(f"离线校验通过，已验证 {order} 输入，未调用模型")
         return
+    run_reviews(
+        out,
+        clean,
+        model,
+        results,
+        order,
+        prompts,
+        refs,
+        audit if "D" in order or order in DISPATCH_ARMS else None,
+    )
+
+
+def run_reviews(out, clean, model, results, order, prompts, refs, audit):
     for stage in stages_for(order):
         prompt = prompts[stage]
         (out / f"{stage}.prompt.txt").write_text(prompt, encoding="utf8")
@@ -949,6 +994,7 @@ def evaluate(
                 ok
                 and not stats["retrieval"]["tool_events"]
                 and review.valid_answer(answer, audit)
+                and (stage != "E4" or vault.valid_grade(answer, audit))
             )
         results[stage] = dict(**stats, status="ok" if ok else "failed")
         if not ok:
@@ -961,6 +1007,10 @@ def evaluate(
                 flush=True,
             )
         (out / f"{stage}.answer.txt").write_text(answer, encoding="utf8")
+        if stage == "E4" and ok:
+            rca = json.loads(answer)["rca"]
+            write(out / "rca.json", rca)
+            print("E4 RCA", rca["grade"], flush=True)
         if stage == "D2" and ok:
             meta = json.loads((out / "run.json").read_text())
             meta["output_sha256"] = {
@@ -971,10 +1021,300 @@ def evaluate(
         require(ok, f"Codex {stage} 未正常完成。已停止，请核对用量。")
 
 
+def frozen_json(out, name, obj):
+    write(out / name, obj)
+    meta = json.loads((out / "run.json").read_text())
+    meta["input_sha256"][name] = hashlib.sha256((out / name).read_bytes()).hexdigest()
+    write(out / "run.json", meta)
+
+
+def e4_import(source, model):
+    """Use existing offline validators, never historical final answers."""
+    seed = {"archive": DIGEST, "extensions": {}, "origins": {}}
+    results = {}
+    for arm in ("E3", "D3", "E"):
+        if arm == "E3":
+            folder = source
+        else:
+            try:
+                folder = latest_completed(arm)
+            except ValueError:
+                print(f"未找到可用的 {arm}，仅使用已有批次")
+                continue
+        meta = json.loads(checked_output(folder, "run.json"))
+        usage = json.loads(checked_output(folder, "usage.json", 8_000_000))
+        require(
+            meta.get("order") == arm and usage.get(arm, {}).get("status") == "ok",
+            f"需要成功的 {arm} 结果",
+        )
+        baseline = json.loads(checked_output(folder, "d2-baseline.json"))[
+            "prompt_sha256"
+        ]
+        if arm != "E3" and (
+            meta.get("model") != model
+            or meta.get("effort") != "medium"
+            or baseline != seed["baseline"]
+            or meta["input_sha256"].get("ds-report.md") != seed["report_sha256"]
+        ):
+            print(f"{arm} 来源调查不一致，跳过")
+            continue
+        print("E4 导入", arm, folder, flush=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            verified = Path(tmp).resolve()
+            restore(folder, verified, model, arm)
+            review_info = json.loads((verified / "review.json").read_text())
+            require(
+                review_info["prompt_sha256"]
+                == json.loads(checked_output(folder, "review.json")).get(
+                    "prompt_sha256"
+                ),
+                f"{arm} 复审材料不一致",
+            )
+            stats = json.loads((verified / "usage.json").read_text())
+            if arm == "E3":
+                results.update(stats)
+                seed.update(
+                    baseline=baseline,
+                    report_sha256=meta["input_sha256"]["ds-report.md"],
+                    initial=json.loads((verified / "ds-refs.json").read_text()),
+                    pivots=json.loads((verified / "ds-review.json").read_text())[
+                        "pivots"
+                    ],
+                    claims={
+                        "paths": review_info["paths"],
+                        "checks": review_info["checks"],
+                    },
+                    tasks=json.loads((verified / "dispatch.json").read_text()),
+                )
+            else:
+                require(
+                    json.loads((verified / "ds-refs.json").read_text())
+                    == seed["initial"],
+                    "旧引用顺序不一致",
+                )
+                results["DS_prior_" + arm] = stats[
+                    "DS_chain" if arm == "D3" else "DS_dispatch"
+                ]
+            seed["extensions"][arm] = json.loads(
+                (verified / "ds-chain.json").read_text()
+            )["refs"]
+            seed["origins"][arm] = dict(
+                run=folder.name, sha256=meta["input_sha256"]["ds-chain.json"]
+            )
+    return seed, results
+
+
+def restore_e4(source, out, model, version, budget):
+    source = (
+        latest_completed("E3")
+        if source == Path("latest-E3")
+        else source.expanduser().resolve(strict=True)
+    )
+    meta = json.loads(checked_output(source, "run.json"))
+    require(
+        meta.get("order") in ("E3", "E4")
+        and meta.get("archive_sha256") == DIGEST
+        and meta.get("model") == model
+        and meta.get("effort") == "medium"
+        and meta.get("check") is False,
+        "E4 需要同题包、同模型的 E3 或 E4 结果",
+    )
+    cached = {}
+    if meta["order"] == "E3":
+        seed, results = e4_import(source, model)
+    else:
+
+        def frozen(name):
+            text = checked_output(source, name, 1_000_000)
+            require(
+                vault.digest(text) == meta["input_sha256"].get(name),
+                f"{name} 已改变，停止复用",
+            )
+            return json.loads(text)
+
+        seed = frozen("bank-seed.json")
+        frozen("evidence-bank.json")
+        require(seed["archive"] == DIGEST, "证据库版本不匹配")
+        results = json.loads(checked_output(source, "usage.json", 8_000_000))
+        results.pop("E4", None)
+        for row in results.values():
+            recalculated = telemetry(row["steps"], row["started"])
+            row.update(recalculated["totals"], audit=recalculated["audit"])
+        require(
+            {"DS", "DS_dispatch", "D2_initial"}
+            <= set(results)
+            <= set(
+                [
+                    "DS",
+                    "DS_review",
+                    "D2_initial",
+                    "DS_dispatch",
+                    "DS_prior_D3",
+                    "DS_prior_E",
+                    *vault.STAGES,
+                ]
+            ),
+            "E4 历史阶段无效",
+        )
+        for stage, name in vault.STAGES.items():
+            if name in meta["input_sha256"]:
+                require(stage in results, "缺失已保存阶段用量")
+                cached[stage] = frozen(name)
+            else:
+                results.pop(stage, None)
+        require("DS_audit" in cached, "缺少已保存的独立审核，请明确从 E3 开始")
+    manifest = fixture(out)
+    clean = out / "testbed"
+    bank = vault.build(clean, manifest, seed)
+    write(
+        out / "run.json",
+        dict(
+            order="E4",
+            model=model,
+            effort="medium",
+            codex=version,
+            check=False,
+            archive_sha256=DIGEST,
+            from_ds=str(source),
+            source_order=meta["order"],
+            input_sha256={},
+            budget=vars(budget),
+            new_ds=[],
+            origins=seed["origins"],
+        ),
+    )
+    frozen_json(out, "bank-seed.json", seed)
+    frozen_json(out, "evidence-bank.json", bank.data)
+    frozen_json(
+        out,
+        "bank.json",
+        dict(
+            sources=bank.view(),
+            pivots=seed["pivots"],
+            tasks=seed["tasks"],
+            claims=seed["claims"],
+        ),
+    )
+    print(
+        f"E4 合并 {list(seed['extensions'])}，{len(bank.locations)} 行唯一证据，最多一次封闭复审",
+        flush=True,
+    )
+    save(out, results)
+    stage = "DS_audit"
+    try:
+        for stage, name in vault.STAGES.items():
+            inputs = (
+                ("bank.json",)
+                if stage == "DS_audit"
+                else ("bank.json", "requests.json")
+            )
+            if stage in cached:
+                raw = cached[stage]
+                frozen_json(out, name, raw)
+                print("复用", name, flush=True)
+            elif version is None:
+                print("离线校验通过，尚缺", name, "未调用模型")
+                return
+            else:
+                run_dsh(
+                    out,
+                    manifest,
+                    results,
+                    stage,
+                    inputs,
+                    vault.job(stage, budget),
+                    name,
+                    stage + "-job.txt",
+                )
+                raw = json.loads(checked_output(out, name))
+            results[stage]["status"] = "unverified"
+            try:
+                dispatch.gate(results[stage], budget)
+            except ValueError:
+                results[stage]["status"] = "budget-stop"
+                raise
+            if stage == "DS_audit":
+                findings = vault.audit_rows(raw, bank, len(seed["pivots"]))
+                requests = [
+                    dict(r, question=seed["pivots"][r["id"] - 1]["question"])
+                    for r in findings
+                    if r["status"] == "search"
+                ]
+                frozen_json(out, "requests.json", requests)
+                answers = []
+                results[stage]["status"] = "ok"
+                save(out, results)
+                if not requests:
+                    require(
+                        "DS_target" not in cached, "审核没有补证任务，补证来源不一致"
+                    )
+                    break
+            else:
+                answers = vault.extend(raw, bank, requests, budget)
+                frozen_json(out, "evidence-bank.json", bank.data)
+                results[stage]["status"] = "ok"
+                save(out, results)
+                require(
+                    not any(r["status"] == "search" for r in answers),
+                    "仍有可检索缺口，本轮停止，不启动 Astra",
+                )
+        data = dict(
+            pivots=seed["pivots"],
+            sources=bank.view(),
+            audit=findings,
+            supplement=answers,
+            checks=seed["claims"]["checks"],
+        )
+        packet = dispatch.compact(data)
+        prompt = (clean / "ISSUE.md").read_text() + "\n" + TASK + vault.RULES + packet
+        audit = dict(
+            protocol=vault.VERSION,
+            arm="E4",
+            pivot_count=len(seed["pivots"]),
+            selected=list(map(int, data["sources"])),
+            prompt_chars=len(prompt),
+            packet_chars=len(packet),
+            prompt_sha256=vault.digest(prompt),
+            baseline_prompt_sha256=seed["baseline"],
+        )
+        write(out / "review.json", audit)
+        require(
+            len(prompt) <= budget.prompt,
+            f"E4 提示词 {len(prompt)}/{budget.prompt}，不截断，停止复审",
+        )
+    except (
+        ValueError,
+        TypeError,
+        KeyError,
+        OSError,
+        subprocess.SubprocessError,
+    ) as exc:
+        if stage in results and results[stage]["status"] == "unverified":
+            results[stage]["status"] = "invalid-evidence"
+        write(
+            out / "chain-error.json",
+            dict(stage=stage, error=str(exc), codex_started=False),
+        )
+        save(out, results)
+        raise
+    print(
+        f"E4 终审材料 {len(prompt)}/{budget.prompt} 字符，定向任务 {len(requests)}",
+        flush=True,
+    )
+    if version is None:
+        print("离线校验通过，未调用模型")
+        return
+    run_reviews(
+        out, clean, model, results, "E4", {"E4": prompt}, seed["initial"], audit
+    )
+
+
 def restore(
     source, out, model, order=None, version=None, supplement=False, budget=None
 ):
     """Read a previous DS run, rebuilding all model inputs from the pinned archive."""
+    if order == "E4":
+        return restore_e4(source, out, model, version, budget or vault.DEFAULTS)
     if order == "E2" and source == Path("latest-E"):
         source = latest_completed("E")
     if order in ("D3", "E", "E3") and source == Path("latest-D2"):
@@ -1239,7 +1579,7 @@ def main():
         "--from-ds",
         type=Path,
         metavar="DIR",
-        help="配合 --run 复用 DS，D3、E 或 E3 从 latest-D2 或指定 D2 补证并复核各一次，E2 从 latest-E 或指定 E 目录只复审一次",
+        help="配合 --run 复用 DS，D3、E 或 E3 从 latest-D2 或指定 D2 补证并复核各一次，E2 从 latest-E 或指定 E 目录只复审一次，E4 复用 latest-E3，独立审核和按需补证后终审一次",
     )
     mode.add_argument("--check", action="store_true", help="检查环境，不调用模型")
     mode.add_argument(
@@ -1268,26 +1608,28 @@ def main():
     parser.add_argument(
         "--ds-tool-limit",
         type=int,
-        help=f"E/E3 工具次数门槛，默认 {dispatch.Budget.tools}/{evidence_plan.DEFAULTS.tools} 仅警告",
+        help=f"E/E3/E4 工具次数门槛，默认 {dispatch.Budget.tools}/{evidence_plan.DEFAULTS.tools}/{vault.DEFAULTS.tools} 仅警告",
     )
     parser.add_argument(
         "--ds-token-limit",
         type=int,
-        help=f"E/E3 DS token 门槛，默认 {dispatch.Budget.tokens}/{evidence_plan.DEFAULTS.tokens} 仅警告",
+        help=f"E/E3/E4 DS token 门槛，默认 {dispatch.Budget.tokens}/{evidence_plan.DEFAULTS.tokens}/{vault.DEFAULTS.tokens} 仅警告",
     )
     parser.add_argument(
-        "--delta-chars", type=int, help="E/E3 增量字符上限，默认 6000/7000"
+        "--delta-chars", type=int, help="E/E3/E4 增量字符上限，默认 6000/7000/5000"
     )
     parser.add_argument(
-        "--strict-usage", action="store_true", help="E/E3 缺失总量时停止复审"
+        "--strict-usage", action="store_true", help="E/E3/E4 缺失总量时停止复审"
     )
     args = parser.parse_args()
     limits = (args.ds_tool_limit, args.ds_token_limit, args.delta_chars)
     if any(v is not None and v <= 0 for v in limits):
         parser.error("预算必须为正")
-    if args.order not in ("E", "E3") and (any(limits) or args.strict_usage):
-        parser.error("预算选项仅用于 E 或 E3")
-    defaults = evidence_plan.DEFAULTS if args.order == "E3" else dispatch.Budget()
+    if args.order not in ("E", "E3", "E4") and (any(limits) or args.strict_usage):
+        parser.error("预算选项仅用于 E、E3 或 E4")
+    defaults = {"E3": evidence_plan.DEFAULTS, "E4": vault.DEFAULTS}.get(
+        args.order, dispatch.Budget()
+    )
     budget = (
         dispatch.Budget(
             args.ds_tool_limit or defaults.tools,
@@ -1298,7 +1640,7 @@ def main():
             enforce_tools=args.ds_tool_limit is not None,
             enforce_tokens=args.ds_token_limit is not None,
         )
-        if args.order in ("E", "E3")
+        if args.order in ("E", "E3", "E4")
         else None
     )
     if args.supplement_review and not (args.run and args.from_ds and args.order == "D"):
@@ -1313,10 +1655,14 @@ def main():
         parser.error("latest-D2 只用于 --order D3、E 或 E3")
     if Path("latest-E") in (args.from_ds, args.validate_only) and args.order != "E2":
         parser.error("latest-E 只用于 --order E2")
+    if Path("latest-E3") in (args.from_ds, args.validate_only) and args.order != "E4":
+        parser.error("latest-E3 只用于 --order E4")
     if args.from_ds and not args.run:
         parser.error("--from-ds 必须与 --run 一起使用")
     if args.order in CLOSED_ARMS and not (args.from_ds or args.validate_only):
-        parser.error("单独 D、D2、D3、E、E2 或 E3 组需要 --from-ds 或 --validate-only")
+        parser.error(
+            "单独 D、D2、D3、E、E2、E3 或 E4 组需要 --from-ds 或 --validate-only"
+        )
     if args.diagnose:
         for path in args.diagnose:
             print(

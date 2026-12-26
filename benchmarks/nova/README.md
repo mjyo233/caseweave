@@ -21,6 +21,21 @@ python3 benchmarks/nova --from-ds "$DIR" --order D --run
 python3 benchmarks/nova --order BCDA --run
 ```
 
+### D2 · 固定问题，开放所有已验证引用
+
+D_DIR 指向已完成的 pivots-v1 D 组完整目录。保留 testbed 和原始交接文件。模型 ID 必须与 D 相同，示例沿用默认模型。仅支持单独 D2，不接受 --supplement-review。
+
+```bash
+# 仅离线校验
+python3 benchmarks/nova --validate-only "$D_DIR" --order D2
+# 只启动一次 Codex D2
+python3 benchmarks/nova --from-ds "$D_DIR" --order D2 --run
+```
+
+程序重建 D 提示词并核对 review.json 中的 SHA-256。仅扩展 sources 到原调查全部有效引用（最多 24 段），不改 pivots、每题原引用列表、计算或输出要求。保持 medium 和封闭复核，不读取 D 的答案，不调用 Windows DSH，不重跑 A/B/C/D。若复核材料超过 8000 字符，阻止调用，不做截断。
+
+在新目录查看 D2.prompt.txt、D2.answer.txt 和 review.json。baseline_selected 和 selected 分别记录 D 与 D2 的引用编号。usage.json 继承历史 DS 和已有的 DS_review 统计。comparison.json 的 incremental_tokens 只统计新增 D2，不把历史 D 计入，也不计算跨批次差值。测试前可自行核对两次使用的 Codex CLI 版本和账户是否相同。
+
 ### 用旧调查补生成关键问题
 
 如果原目录还没有 ds-review.json，可明确授权一次 Windows DSH 补生成和一次 WSL Codex D。需要 Windows 互操作和原来的 DSH 登录配置。已有合格清单时请使用上方单独 D 的命令。

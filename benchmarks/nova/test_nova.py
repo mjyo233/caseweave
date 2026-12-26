@@ -93,6 +93,96 @@ elif what=="codex":
 
 
 class Nova(unittest.TestCase):
+    def test_d2_only(self):
+        src = self.legacy()
+        refs = json.loads((src / "ds-refs.json").read_text())
+        refs[-1] = dict(file="fw/compare.c", start=2, end=5, anchor="match")
+        runner.write(src / "ds-refs.json", refs)
+        self.replay("--run", "--from-ds", src, "--order", "D", "--supplement-review")
+        first = next(self.root.rglob("comparison.json")).parent
+        before = {f: f.read_bytes() for f in first.iterdir() if f.is_file()}
+        for name in ("powershell.exe", "wslpath", "calls"):
+            (self.root / name).unlink()
+        self.replay("--validate-only", first, "--order", "D2")
+        self.assertFalse((self.root / "calls").exists())
+        self.replay("--run", "--from-ds", first, "--order", "D2")
+        self.assertEqual(
+            before, {f: f.read_bytes() for f in first.iterdir() if f.is_file()}
+        )
+        self.assertEqual((self.root / "supplements").read_text(), "1")
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+        out = next(self.root.rglob("D2.prompt.txt")).parent
+        self.assertFalse((out / "D.answer.txt").exists())
+        self.assertEqual(
+            (first / "ds-review.json").read_bytes(),
+            (out / "ds-review.json").read_bytes(),
+        )
+
+        def parse(path):
+            text = path.read_text()
+            raw = next(
+                line for line in text.splitlines() if line.startswith('{"pivots":')
+            )
+            data = json.loads(raw)
+            sources = data.pop("sources")
+            return text.replace(raw, ""), data, sources
+
+        a, b, old = parse(first / "D.prompt.txt")
+        c, d, new = parse(out / "D2.prompt.txt")
+        self.assertEqual((a, b), (c, d))
+        self.assertEqual(len(old), 1)
+        self.assertEqual(len(new), 24)
+        self.assertEqual(old["E1"], new["E1"])
+        self.assertIn("fw/compare.c", new["E24"])
+        audit = json.loads((out / "review.json").read_text())
+        self.assertEqual(audit["baseline_selected"], [1])
+        self.assertEqual(audit["selected"], list(range(1, 25)))
+        self.assertEqual(
+            list(json.loads((out / "usage.json").read_text())),
+            ["DS", "DS_review", "D2"],
+        )
+        comparison = json.loads((out / "comparison.json").read_text())
+        self.assertEqual(comparison["incremental_tokens"], 110)
+        self.assertEqual(comparison["codex_total"], 110)
+        self.assertIsNone(comparison["experiment_total"])
+        self.assertEqual(comparison["codex_delta_pct"], {})
+        audit_file = first / "review.json"
+        original = json.loads(audit_file.read_text())
+        original["prompt_sha256"] = "0" * 64
+        runner.write(audit_file, original)
+        self.replay("--run", "--from-ds", first, "--order", "D2", ok=False)
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+
+    def test_d2_rejects_wrong_sources(self):
+        src = self.legacy()
+        for args in [[], ["--from-ds", src], ["--from-ds", src, "--supplement-review"]]:
+            self.replay("--run", "--order", "D2", *args, ok=False)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertFalse((self.root / "supplements").exists())
+
+    def test_d2_fixed_questions(self):
+        (self.root / "sample").write_text("alpha 15\nbeta 10\n" + "x" * 8100)
+        refs = [dict(file="sample", start=n, end=n) for n in (1, 2, 3)]
+        plan = {
+            "pivots": [
+                dict(question=f"Q{i}", if_false="exclude", refs=[1]) for i in range(3)
+            ],
+            "checks": [dict(op="sub", args=[[1, 1, "15"], [1, 1, "15"]])],
+        }
+        original = json.loads(
+            runner.review.compile_packet(self.root, refs, plan, "issue")[0]
+        )
+        full = json.loads(
+            runner.review.compile_packet(
+                self.root, refs[:2], plan, "issue", all_refs=True
+            )[0]
+        )
+        self.assertEqual(original["pivots"], full["pivots"])
+        self.assertEqual(original["calculations"], full["calculations"])
+        self.assertEqual(len(full["sources"]), 2)
+        with self.assertRaisesRegex(ValueError, "8000"):
+            runner.review.compile_packet(self.root, refs, plan, "issue", all_refs=True)
+
     def test_windows_path_fallback(self):
         from unittest.mock import patch
 
@@ -351,7 +441,7 @@ class Nova(unittest.TestCase):
             os.environ,
             HOME=str(self.root),
             PATH=str(self.root),
-            EXPECTED_ORDER="D" if "D" in args else "CAB",
+            EXPECTED_ORDER="D" if "D" in args or "D2" in args else "CAB",
         )
         result = subprocess.run(
             [sys.executable, str(HERE), *args],

@@ -67,7 +67,7 @@ def compute(item, lines):
     return {**item, "result": OPS[op](*values)}
 
 
-def compile_packet(clean, refs, plan, issue_path):
+def compile_packet(clean, refs, plan, issue_path, *, all_refs=False):
     """Use only previously validated refs from the immutable fixture."""
     lengths, warnings = {}, []
     if plan is None:
@@ -102,7 +102,8 @@ def compile_packet(clean, refs, plan, issue_path):
                 if size > 150:
                     warning = f"{label} {size} 字符超过建议值 150，保留全文"
                     warnings.append(warning)
-                    print("警告", warning, flush=True)
+                    if not all_refs:
+                        print("警告", warning, flush=True)
             ids = pivot["refs"]
             check(
                 isinstance(ids, list)
@@ -113,8 +114,13 @@ def compile_packet(clean, refs, plan, issue_path):
             selected.update(ids)
         protocol = "pivots-v1"
 
+    # Preserve D's original excerpts even if an added reference overlaps one.
+    primary = sorted(selected)
+    if all_refs:
+        check(plan is not None, "D2 需要原始 pivots-v1 清单")
+        selected.update(range(1, len(refs) + 1))
     lines, shown, sources = {}, {}, {}
-    for i in sorted(selected):
+    for i in primary + sorted(selected.difference(primary)):
         ref = refs[i - 1]
         name = ref["file"]
         content = (clean / name).read_text(encoding="utf8").splitlines()
@@ -131,7 +137,7 @@ def compile_packet(clean, refs, plan, issue_path):
         sources[f"E{i}"] = [name, *anchors]
     data = {
         "pivots": pivots,
-        "sources": sources,
+        "sources": {f"E{i}": sources[f"E{i}"] for i in sorted(selected)},
         "calculations": [compute(item, lines) for item in checks],
     }
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))

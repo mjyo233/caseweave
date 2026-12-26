@@ -384,6 +384,11 @@ def codex(prompt, clean, model, closed=False):
         )
 
 
+def stages_for(order):
+    # D2 is one standalone arm, never two calls.
+    return ("D2",) if order == "D2" else tuple(order)
+
+
 def comparison(results):
     """Use this run only. Missing telemetry must never yield a false saving."""
 
@@ -397,7 +402,7 @@ def comparison(results):
             round(100 * (value / base - 1), 2) if base and value is not None else None
         )
 
-    stages = [k for k in "ABCD" if k in results]
+    stages = [k for k in ("A", "B", "C", "D", "D2") if k in results]
     extra = ["DS_review"] if "DS_review" in results else []
     return {
         "codex_total": total(stages),
@@ -408,7 +413,9 @@ def comparison(results):
             if x in stages and y in stages
         },
         "standalone_workflow_tokens": {
-            k: total("C" if k == "C" else ["DS", *(extra if k == "D" else []), k])
+            k: total(
+                "C" if k == "C" else ["DS", *(extra if k in ("D", "D2") else []), k]
+            )
             for k in stages
         },
     }
@@ -442,7 +449,9 @@ def save(out, results):
             )
     meta = json.loads((out / "run.json").read_text())
     order = meta["order"]
-    if all(results.get(k, {}).get("status") == "ok" for k in ["DS", *order]):
+    if all(
+        results.get(k, {}).get("status") == "ok" for k in ["DS", *stages_for(order)]
+    ):
         metrics = comparison(results)
         if meta.get("review_origin") == "supplement":
             ds_tokens = results["DS_review"]["total"]
@@ -600,7 +609,14 @@ ISSUE.md 是题干，ds-report.md 是未经验证的旧报告。evidence.json �
 
 
 def evaluate(
-    out, manifest, results, order, model, validate_only=False, supplement=False
+    out,
+    manifest,
+    results,
+    order,
+    model,
+    validate_only=False,
+    supplement=False,
+    baseline=None,
 ):
     clean = out / "testbed"
     try:
@@ -616,23 +632,43 @@ def evaluate(
                 plan = json.loads(checked_output(out, "ds-review.json"))
                 require(isinstance(plan, dict), "D 需要有效的问题清单")
             packet, audit = review.compile_packet(clean, refs, plan, "ISSUE.md")
-            prompts["D"] = (
-                (clean / "ISSUE.md").read_text()
-                + "\n"
-                + TASK
-                + review.RULES
-                + packet
-                + "\n"
-                + review.RESPONSE
-            )
+            prefix = (clean / "ISSUE.md").read_text() + "\n" + TASK + review.RULES
+            suffix = "\n" + review.RESPONSE
+            arm = "D2" if order == "D2" else "D"
+            if arm == "D2":
+                original_hash = hashlib.sha256(
+                    (prefix + packet + suffix).encode()
+                ).hexdigest()
+                require(
+                    plan is not None
+                    and isinstance(baseline, dict)
+                    and baseline.get("protocol") == "pivots-v1"
+                    and original_hash == baseline.get("prompt_sha256"),
+                    "D2 无法重建原 D 提示词，请检查 D 结果来源与版本",
+                )
+                original_ids = audit["selected"]
+                packet, audit = review.compile_packet(
+                    clean, refs, plan, "ISSUE.md", all_refs=True
+                )
+                audit.update(
+                    arm="D2",
+                    coverage="all",
+                    baseline_selected=original_ids,
+                    baseline_prompt_sha256=original_hash,
+                )
+                print(
+                    f"D2 保持问题不变，证据 {len(original_ids)} → {len(audit['selected'])} 段",
+                    flush=True,
+                )
+            prompts[arm] = prefix + packet + suffix
             if "DS_review" in results:
                 require(audit["protocol"] == "pivots-v1", "补生成禁止降级到固定问题")
                 audit["origin"] = "supplement"
                 results["DS_review"]["status"] = "ok"
-            audit["prompt_sha256"] = hashlib.sha256(prompts["D"].encode()).hexdigest()
+            audit["prompt_sha256"] = hashlib.sha256(prompts[arm].encode()).hexdigest()
             write(out / "review.json", audit)
             print(
-                "D",
+                arm,
                 audit["protocol"],
                 "复核材料字符",
                 audit["packet_chars"],
@@ -652,12 +688,12 @@ def evaluate(
     if validate_only:
         print(f"离线校验通过，已验证 {order} 输入，未调用模型")
         return
-    for stage in order:
+    for stage in stages_for(order):
         prompt = prompts[stage]
         (out / f"{stage}.prompt.txt").write_text(prompt, encoding="utf8")
         print("运行 Codex", stage, model, "medium", flush=True)
         try:
-            proc = codex(prompt, clean, model, closed=stage == "D")
+            proc = codex(prompt, clean, model, closed=stage in ("D", "D2"))
         except subprocess.TimeoutExpired as err:
             output = (err.stdout or b"").decode("utf8", errors="replace")
             stats, _ = summarize(output)
@@ -673,7 +709,7 @@ def evaluate(
         )
         stats["prompt_chars"] = len(prompt)
         stats["retrieval"] = review.retrieval(events(proc.stdout), refs)
-        if stage == "D":
+        if stage in ("D", "D2"):
             ok = (
                 ok
                 and not stats["retrieval"]["tool_events"]
@@ -682,7 +718,7 @@ def evaluate(
         results[stage] = dict(**stats, status="ok" if ok else "failed")
         if not ok:
             category = diagnosis(proc.stdout, proc.stderr)
-            if stage == "D" and proc.returncode == 0 and category == "unknown":
+            if stage in ("D", "D2") and proc.returncode == 0 and category == "unknown":
                 category = "invalid_closed_review"
             results[stage].update(exit_code=proc.returncode, failure_category=category)
             print(
@@ -706,12 +742,24 @@ def restore(source, out, model, order=None, version=None, supplement=False):
     )
     # Extra paid arms require explicit consent even when replaying an ABCD source.
     order = order or (meta.get("order") if meta.get("order") in ORDERS else None)
-    require(order in (*ORDERS, *FOUR, "D"), "请用 --order 显式指定要运行的组")
+    require(order in (*ORDERS, *FOUR, "D", "D2"), "请用 --order 显式指定要运行的组")
     usage = json.loads(checked_output(source, "usage.json", limit=8_000_000))
     require(
         isinstance(usage, dict) and isinstance(usage.get("DS"), dict),
         "缺少 DS 用量记录",
     )
+    baseline = None
+    if order == "D2":
+        require(
+            isinstance(usage.get("D"), dict) and usage["D"].get("status") == "ok",
+            "D2 需要已完成 D 组的完整结果目录",
+        )
+        require(
+            meta.get("model") == model and meta.get("effort") == "medium",
+            "D2 需要与 D 相同的 --model 和 medium 推理强度",
+        )
+        baseline = json.loads(checked_output(source, "review.json"))
+        require((source / "ds-review.json").is_file(), "D2 缺少已保存的 ds-review.json")
     ds = usage["DS"]
     require(
         ds.get("status") in ("invalid-evidence", "ok", "unverified"),
@@ -776,7 +824,7 @@ def restore(source, out, model, order=None, version=None, supplement=False):
         text = checked_output(source, name)
         (out / name).write_text(text, encoding="utf8")
         hashes[name] = hashlib.sha256(text.encode()).hexdigest()
-    if reused:
+    if reused or (order == "D2" and "input_sha256" in meta):
         expected = meta.get("input_sha256")
         require(
             isinstance(expected, dict)
@@ -805,7 +853,10 @@ def restore(source, out, model, order=None, version=None, supplement=False):
         },
     )
     if version is not None:
-        print(f"复用 DS，{len(order)} 次 WSL Codex 调用，顺序 {order}", flush=True)
+        print(
+            f"复用 DS，{len(stages_for(order))} 次 WSL Codex 调用，顺序 {order}",
+            flush=True,
+        )
     evaluate(
         out,
         manifest,
@@ -814,6 +865,7 @@ def restore(source, out, model, order=None, version=None, supplement=False):
         model,
         validate_only=version is None,
         supplement=supplement,
+        baseline=baseline,
     )
 
 
@@ -833,7 +885,7 @@ def main():
         "--from-ds",
         type=Path,
         metavar="DIR",
-        help="配合 --run 复用 DS，默认三组，--order D 只运行一次",
+        help="配合 --run 复用 DS，默认三组，--order D 或 D2 只运行一次",
     )
     mode.add_argument("--check", action="store_true", help="检查环境，不调用模型")
     mode.add_argument(
@@ -841,7 +893,7 @@ def main():
     )
     parser.add_argument(
         "--order",
-        choices=(*ORDERS, *FOUR, "D"),
+        choices=(*ORDERS, *FOUR, "D", "D2"),
         help="固定 Codex 顺序，默认沿用来源顺序，新调查随机",
     )
     mode.add_argument(
@@ -866,8 +918,8 @@ def main():
         parser.error("无效模型 ID")
     if args.from_ds and not args.run:
         parser.error("--from-ds 必须与 --run 一起使用")
-    if args.order == "D" and not (args.from_ds or args.validate_only):
-        parser.error("单独 D 组需要 --from-ds 或 --validate-only")
+    if args.order in ("D", "D2") and not (args.from_ds or args.validate_only):
+        parser.error("单独 D 或 D2 组需要 --from-ds 或 --validate-only")
     if args.diagnose:
         for path in args.diagnose:
             print(
@@ -881,13 +933,14 @@ def main():
     order = args.order or secrets.choice(ORDERS)
     if args.run and not args.from_ds:
         print(
-            f"一次 Windows DSH 调查，{len(order)} 次 WSL Codex 调用，顺序 {order}",
+            f"一次 Windows DSH 调查，{len(stages_for(order))} 次 WSL Codex 调用，顺序 {order}",
             flush=True,
         )
     require(shutil.which("codex"), "WSL 中找不到 Codex")
     from importlib.util import find_spec
 
-    require(find_spec("mcp") is not None, "请安装项目依赖 python3 -m pip install .")
+    if args.order != "D2":
+        require(find_spec("mcp") is not None, "请安装项目依赖 python3 -m pip install .")
 
     version = subprocess.check_output(["codex", "--version"], text=True).strip()
     require(

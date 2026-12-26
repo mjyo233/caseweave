@@ -194,6 +194,78 @@ class Nova(unittest.TestCase):
         self.assertEqual((self.root / "dispatches").read_text(), "1")
         self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
 
+    def finished_e(self):
+        src = self.initial()
+        self.replay("--from-ds", src, "--order", "E", "--run")
+        (self.root / "calls").unlink()
+        (self.root / "powershell.exe").unlink()
+        return next(self.root.rglob("E.prompt.txt")).parent
+
+    def test_e2_only(self):
+        src = self.finished_e()
+        (src / "E.answer.txt").write_text("DO_NOT_LEAK_123")
+        self.replay("--validate-only", src, "--order", "E2")
+        self.assertFalse((self.root / "calls").exists())
+        self.replay("--run", "--from-ds", "latest-E", "--order", "E2")
+        dst = next(self.root.rglob("E2.prompt.txt")).parent
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+        self.assertEqual((self.root / "dispatches").read_text(), "1")
+        for name in (
+            "ds-chain.json",
+            "dispatch.json",
+            "D2.answer.txt",
+            "ds-review.json",
+            "ds-refs.json",
+        ):
+            self.assertEqual((src / name).read_bytes(), (dst / name).read_bytes())
+
+        def packet(p):
+            return json.loads(
+                next(x for x in p.read_text().splitlines() if x.startswith('{"pivots"'))
+            )
+
+        old = packet(src / "E.prompt.txt")
+        new = packet(dst / "E2.prompt.txt")
+        self.assertEqual(len(old["prior_sources"]), 1)
+        old["prior_sources"] = packet(next(self.root.rglob("D2.prompt.txt")))["sources"]
+        self.assertEqual(new, old)
+        self.assertEqual(
+            json.loads((dst / "review.json").read_text())["selected"],
+            list(range(1, 26)),
+        )
+        metrics = json.loads((dst / "comparison.json").read_text())
+        self.assertEqual(metrics["incremental_tokens"], 110)
+        self.assertEqual(metrics["review_total"], 220)
+        self.assertNotIn("E", json.loads((dst / "usage.json").read_text()))
+
+    def test_e2_requires_frozen_e(self):
+        src = self.finished_e()
+        for name in (
+            "E.prompt.txt",
+            "D2.answer.txt",
+            "dispatch.json",
+            "ds-chain.json",
+            "review.json",
+            "d2-baseline.json",
+        ):
+            path = src / name
+            before = path.read_bytes()
+            path.write_text("{}")
+            self.replay("--run", "--from-ds", src, "--order", "E2", ok=False)
+            path.write_bytes(before)
+        usage = json.loads((src / "usage.json").read_text())
+        del usage["E"]
+        runner.write(src / "usage.json", usage)
+        for source in (
+            src,
+            "latest-E",
+            "latest-D2",
+            next(self.root.rglob("D2.prompt.txt")).parent,
+        ):
+            self.replay("--run", "--from-ds", source, "--order", "E2", ok=False)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertEqual((self.root / "dispatches").read_text(), "1")
+
     def test_e_soft_targets(self):
         from contextlib import redirect_stdout
         from io import StringIO
@@ -779,7 +851,11 @@ class Nova(unittest.TestCase):
             HOME=str(self.root),
             PATH=str(self.root),
             EXPECTED_ORDER="D"
-            if "D" in args or "D2" in args or "D3" in args or "E" in args
+            if "D" in args
+            or "D2" in args
+            or "D3" in args
+            or "E" in args
+            or "E2" in args
             else "CAB",
         )
         result = subprocess.run(

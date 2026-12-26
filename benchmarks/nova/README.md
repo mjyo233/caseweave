@@ -78,6 +78,21 @@ python3 benchmarks/nova --from-ds latest-D2 --order E --model gpt-6-astra --run
 
 usage.json 分列 D2_initial、DS_dispatch 和 E。comparison.json 中 codex_total 仅计本次复审，review_total 合计 D2 初审和 E 复审，incremental_tokens 只计本次新调用。完整流程合计包含历史调查、已有的补生成、初审、补证和复审，用量缺失保留 null。E 接触过初审答案，应与 D2 比较判断变化及新增成本，不能作为独立盲测样本。
 
+### E2 · 用相同补证复审全部原始引用
+
+E2 仅接受成功完成的 E 目录。latest-E 按 usage.json 修改时间选取本机同题包最新的成功 E，跳过预算暂停的目录。也可直接指定完整 E 目录。模型和推理强度必须与来源一致。
+
+```bash
+# 离线重建并验证 E2 输入，无模型调用
+python3 benchmarks/nova --validate-only latest-E --order E2 --model gpt-6-astra
+# 仅一次 WSL Codex 封闭复审，无需 Windows 互操作
+python3 benchmarks/nova --from-ds latest-E --order E2 --model gpt-6-astra --run
+```
+
+先校验 D2 初审、任务、补证和原始材料，重建并核对 D2 和 E 的提示词摘要。仅替换 E 提示词的 prior_sources，恢复 D2 的全部引用（最多 24 段），保持原题、初审意见、调度任务、增量原文、核算和未决项不变。不会读取 E.answer.txt，不会调用 DSH。提示词超过 12000 字符或校验失败时停止，不截断、不自动重试。
+
+对照 E2.prompt.txt、E2.answer.txt 和 review.json。comparison.json 的 incremental_tokens 只计 E2，review_total 合计 D2 初审和 E2 复审，旧 E 复审不重复计费或纳入该分支。E 与 E2 共享初审和补证，适合比较旧证据覆盖范围对复审的影响。
+
 ### 用旧调查补生成关键问题
 
 如果原目录还没有 ds-review.json，可明确授权一次 Windows DSH 补生成和一次 WSL Codex D。需要 Windows 互操作和原来的 DSH 登录配置。已有合格清单时请使用上方单独 D 的命令。

@@ -191,3 +191,20 @@ RULES = """
 原问题顺序和 tasks 的编号独立。不得把请求的实验当作已执行。给出更新后的完整简短结论。
 仅引用 prior_sources 或 delta.sources 中实际可见的 E 编号。未解决的任务保留为后续建议，不再自动调度。
 """
+
+
+def restore_sources(packet, original_packet, audit):
+    """Vary only the prior source set in an independently reconstructed E prompt."""
+    data = json.loads(packet)
+    sources = json.loads(original_packet)["sources"]
+    data["prior_sources"] = sources
+    raw = compact(data)
+    audit.update(
+        arm="E2",
+        coverage="all-original-plus-delta",
+        e_context_refs=audit["context_refs"],
+        context_refs=list(sources),
+        selected=sorted(int(k[1:]) for k in [*sources, *data["delta"]["sources"]]),
+        packet_chars=len(raw),
+    )
+    return raw

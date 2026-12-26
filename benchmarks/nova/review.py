@@ -17,6 +17,7 @@ SCHEMA = """
 仅输出如下结构：
 {"pivots":[{"question":"哪个必要条件可能不成立？","if_false":"条件不成立时改变什么判断？","refs":[1,2]}],"checks":[]}
 给出 1–3 个具体、互补、可推翻的关键问题。优先选择足以改变决策的必要条件、最强替代解释、反例。
+question 和 if_false 都必须是非空字符串，各建议不超过 150 字符（含标点、英文和空格）。
 排除已由确定计算解决的小问题。每个问题引用 ds-refs.json 的 1 起算序号，兼顾反证。
 不要给出判决、排序或相信程度。所选原文去重后尽量小于 5000 字符。
 checks 可为空或最多 6 个计算，例如 {"op":"sub","args":[[1,12,"45"],[2,8,"17"]]}。
@@ -68,6 +69,7 @@ def compute(item, lines):
 
 def compile_packet(clean, refs, plan, issue_path):
     """Use only previously validated refs from the immutable fixture."""
+    lengths, warnings = {}, []
     if plan is None:
         pivots = LEGACY
         selected = set(range(1, len(refs) + 1))
@@ -81,17 +83,26 @@ def compile_packet(clean, refs, plan, issue_path):
         check(isinstance(pivots, list) and 1 <= len(pivots) <= 3, "需要 1–3 个关键问题")
         check(isinstance(checks, list) and len(checks) <= 6, "计算过多")
         selected = set()
-        for pivot in pivots:
+        for index, pivot in enumerate(pivots, 1):
             check(
                 isinstance(pivot, dict)
                 and set(pivot) == {"question", "if_false", "refs"},
                 "问题字段错误",
             )
             for key in ("question", "if_false"):
+                label = f"问题 #{index} {key}"
+                value = pivot[key]
                 check(
-                    isinstance(pivot[key], str) and 1 <= len(pivot[key].strip()) <= 150,
-                    "问题或反事实为空或太长",
+                    isinstance(value, str),
+                    f"{label} 必须是字符串，收到 {type(value).__name__}",
                 )
+                size = len(value.strip())
+                check(size, f"{label} 去除首尾空白后为空")
+                lengths[label] = size
+                if size > 150:
+                    warning = f"{label} {size} 字符超过建议值 150，保留全文"
+                    warnings.append(warning)
+                    print("警告", warning, flush=True)
             ids = pivot["refs"]
             check(
                 isinstance(ids, list)
@@ -128,6 +139,8 @@ def compile_packet(clean, refs, plan, issue_path):
     return raw, {
         "protocol": protocol,
         "pivot_count": len(pivots),
+        "field_chars": lengths,
+        "warnings": warnings,
         "selected": sorted(selected),
         "unique_extra_lines": len(shown),
         "packet_chars": len(raw),

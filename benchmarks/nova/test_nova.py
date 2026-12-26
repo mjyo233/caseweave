@@ -115,6 +115,48 @@ class Nova(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "找不到 powershell.exe"):
                 win.powershell()
 
+    def test_revalidate_legacy_supplement(self):
+        src = self.legacy()
+        self.replay("--run", "--from-ds", src, "--order", "D", "--supplement-review")
+        out = next(self.root.rglob("comparison.json")).parent
+        # Model the old 150-character guard stopping after the Windows copy.
+        import hashlib
+
+        usage = json.loads((out / "usage.json").read_text())
+        del usage["D"]
+        usage["DS_review"]["status"] = "invalid-evidence"
+        runner.write(out / "usage.json", usage)
+        meta = json.loads((out / "run.json").read_text())
+        plan = json.loads((out / "ds-review.json").read_text())
+        for value, expected in [
+            (None, "必须是字符串"),
+            ("  ", "去除首尾空白后为空"),
+            ("长" * 8100, "8000"),
+            ("长" * 151, "151 字符"),
+        ]:
+            plan["pivots"][0]["if_false"] = value
+            runner.write(out / "ds-review.json", plan)
+            meta["input_sha256"]["ds-review.json"] = hashlib.sha256(
+                (out / "ds-review.json").read_bytes()
+            ).hexdigest()
+            runner.write(out / "run.json", meta)
+            r = self.replay(
+                "--validate-only", out, "--order", "D", ok=expected == "151 字符"
+            )
+            self.assertIn(expected, r.stdout + r.stderr)
+        (self.root / "calls").unlink()
+        (self.root / "powershell.exe").unlink()
+        self.replay("--run", "--from-ds", out, "--order", "D")
+        self.assertEqual((self.root / "supplements").read_text(), "1")
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+        self.assertEqual(
+            json.loads((out / "usage.json").read_text())["DS_review"]["status"],
+            "invalid-evidence",
+        )
+        (out / "ds-review.json").write_text("{}")
+        r = self.replay("--validate-only", out, "--order", "D", ok=False)
+        self.assertIn("已改变", r.stderr)
+
     def test_supplement(self):
         src = self.legacy()
         (src / "A.answer.txt").write_text("forbidden")

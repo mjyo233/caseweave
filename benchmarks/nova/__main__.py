@@ -758,8 +758,11 @@ def restore(source, out, model, order=None, version=None, supplement=False):
     if reused:
         previous = usage.get("DS_review")
         require(
-            isinstance(previous, dict) and previous.get("status") == "ok",
-            "之前的补生成未通过，请检查来源",
+            isinstance(previous, dict)
+            and previous.get("status") in ("ok", "invalid-evidence")
+            and meta.get("review_plan") is True
+            and "ds-review.json" in names,
+            "补生成未正常完成或没有保存清单，请检查来源",
         )
         extra = telemetry(previous["steps"], previous["started"])
         results["DS_review"] = {
@@ -773,11 +776,20 @@ def restore(source, out, model, order=None, version=None, supplement=False):
         text = checked_output(source, name)
         (out / name).write_text(text, encoding="utf8")
         hashes[name] = hashlib.sha256(text.encode()).hexdigest()
+    if reused:
+        expected = meta.get("input_sha256")
+        require(
+            isinstance(expected, dict)
+            and all(expected.get(k) == v for k, v in hashes.items()),
+            "补生成输入或清单已改变，无法按原始记录复核",
+        )
+        print("重新校验已保存的 ds-review.json，不调用 DSH", flush=True)
     write(
         out / "run.json",
         {
             "codex": version,
             "dsh": meta.get("dsh"),
+            "source_review_status": previous["status"] if reused else None,
             "model": model,
             "effort": "medium",
             "check": False,

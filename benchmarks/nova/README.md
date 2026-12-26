@@ -56,6 +56,28 @@ python3 benchmarks/nova --from-ds latest-D2 --order D3 --run
 
 看新目录中的 chain-job.txt、ds-chain.json、review.json、D3.prompt.txt、D3.answer.txt、usage.json 和 comparison.json。DS_chain 与 D3 分开计量，incremental_tokens 仅合计本次新增调用，数据不全时仍为 null。历史 D2 不进入合计。若 DS 补证通过后 Codex 失败，可将 latest-D2 换成新 D3 结果目录，复用已存的 ds-chain.json，仅重试 Codex。可先用 --validate-only 指向该目录做完整离线校验。不要编辑原件。
 
+### E · 复用 Astra 初审任务，DS 补证后增量复审
+
+E 单独运行，要求与 D2 相同的模型和 medium 强度。首次运行需要 WSL 互操作及 Windows DSH，可保留 appendWindowsPath=false。latest-D2 也可换成指定的完整 D2 目录。
+
+```bash
+# 仅检查 D2 基线与调度任务
+python3 benchmarks/nova --validate-only latest-D2 --order E --model gpt-6-astra
+# 付费，最多一次 Windows DSH 和一次 WSL Codex，无自动重试
+python3 benchmarks/nova --from-ds latest-D2 --order E --model gpt-6-astra --run
+```
+
+1. 重建并核对 D2 提示词摘要，复用 D2.answer.txt 的 followups。新版 D2 另存答案摘要，旧版首次导入时才记录摘要，使用可信的本地目录。空任务、重复任务或无效引用会在调度前停止。无需再次调用 Astra 做计划。
+2. 将 1–3 项任务的目标、理由和停止条件写入 dispatch.json。任务 ID 与原问题编号独立。Windows 临时工程仅附加任务和旧引用清单。chain-job.txt 要求 DS 查找最短关联与反例，只写 ds-chain.json。改代码或做实验的建议仅做静态核查，保留实测缺口。请求是数据，禁止当命令执行。提示约束和事后文件校验不能替代系统隔离。
+3. 逐段校验原文件、行号和锚点，剔除已引用行，最多 12 段。逐任务提供关联或明确列入 unresolved。可选 0–8 项确定性计算，同 D3。无新增证据、任务遗漏、校验失败均停止。引用真实不代表推理成立。
+4. E.prompt.txt 只带题面、原问题、初审意见、任务、旧判断与核算需要的引用和校验后的增量。复审禁止工程检索，按原问题更新判断。E.answer.txt 的后续建议不触发递归。review.json 记录送审编号、任务关联、核算及未决项。
+
+默认 --ds-tool-limit 20、--ds-token-limit 150000 是补证目标及 **DS 返回后** 的复审门槛，不能实时截断 DSH 或限制美元费用。没有任何总量样本时停止，部分缺失按已观测值检查并警告，可加 --strict-usage 要求本次 DS 总量完整。--delta-chars 默认 6000，复审提示词总上限 12000 字符，超限不截断。客户端内部请求、系统提示和推理另计。
+
+如已有完整的 E 补证，可将上述命令中的 latest-D2 换成该 E 目录，先离线校验再按需调整门槛。复用时查验摘要，不再调用 DSH，--run 仍会启动一次新的 Codex 复审。直接重新指定 D2 会重新补证。
+
+usage.json 分列 D2_initial、DS_dispatch 和 E。comparison.json 中 codex_total 仅计本次复审，review_total 合计 D2 初审和 E 复审，incremental_tokens 只计本次新调用。完整流程合计包含历史调查、已有的补生成、初审、补证和复审，用量缺失保留 null。E 接触过初审答案，应与 D2 比较判断变化及新增成本，不能作为独立盲测样本。
+
 ### 用旧调查补生成关键问题
 
 如果原目录还没有 ds-review.json，可明确授权一次 Windows DSH 补生成和一次 WSL Codex D。需要 Windows 互操作和原来的 DSH 登录配置。已有合格清单时请使用上方单独 D 的命令。

@@ -33,6 +33,25 @@ elif what=="powershell.exe":
     else:
         assert 'workspace-write' in script and 'auth-overlay.yml' in script
         path=next(home.glob('nova-*/testbed'))
+        if (path/"dispatch.json").exists():
+            assert not any((path/n).exists() for n in ["D2.answer.txt","ds-report.md","ds-review.json","review.json"])
+            assert (path/"ds-refs.json").is_file()
+            tasks=json.loads((path/"dispatch.json").read_text())
+            assert [x["id"] for x in tasks]==[1,2] and "private verdict" not in str(tasks)
+            with (home/"dispatches").open("a") as f:f.write("1")
+            emit(type="status",phase="step_end",usage=dict(totalTokens=77))
+            emit(type="tool_call")
+            fault=os.getenv("FAULT")
+            if fault=="partial":emit(type="status",phase="step_end",usage={})
+            if fault=="tools":emit(type="tool_call")
+            src=next(p for p in sorted(path.rglob("*.c")) if p.read_text().startswith('#include'))
+            plan={"refs":[dict(file=src.relative_to(path).as_posix(),start=1,end=1,anchor="#include",tasks=[2])],
+                  "unresolved":[1],"checks":[]}
+            if fault=="empty":plan.update(refs=[],unresolved=[1,2])
+            if fault=="uncovered":plan["unresolved"]=[]
+            if fault=="tamper":(path/"dispatch.json").write_text("{}")
+            (path/"ds-chain.json").write_text(json.dumps(plan))
+            sys.exit()
         if (path/"ds-review.json").exists():
             assert "ds-chain.json" in (path.parent/"job.txt").read_text()
             assert not list(path.rglob("*.answer.txt")) and not list(path.rglob("*.prompt.txt"))
@@ -117,6 +136,112 @@ class Nova(unittest.TestCase):
         d2 = next(self.root.rglob("D2.prompt.txt")).parent
         (d2 / "D2.answer.txt").write_text("FORBIDDEN")
         return d2
+
+    def initial(self):
+        src = self.make_d2()
+        # Existing D2 archives predate answer digests.
+        meta = json.loads((src / "run.json").read_text())
+        del meta["output_sha256"]
+        runner.write(src / "run.json", meta)
+        runner.write(
+            src / "D2.answer.txt",
+            dict(
+                answer="private verdict",
+                verdicts=[dict(status="unknown", refs=[1])],
+                followups=[
+                    dict(task=t, reason="why", stop="enough")
+                    for t in ("trace", "compare")
+                ],
+            ),
+        )
+        return src
+
+    def test_e_digest(self):
+        src = self.make_d2()
+        result = self.replay("--run", "--from-ds", src, "--order", "E", ok=False)
+        self.assertIn("初审答案已改变", result.stdout + result.stderr)
+        self.assertFalse((self.root / "dispatches").exists())
+
+    def test_e_dispatch(self):
+        src = self.initial()
+        self.replay("--validate-only", "latest-D2", "--order", "E")
+        self.assertFalse((self.root / "dispatches").exists())
+        self.replay("--from-ds", "latest-D2", "--order", "E", "--run")
+        dst = next(self.root.rglob("E.prompt.txt")).parent
+        self.assertEqual(
+            (dst / "D2.answer.txt").read_bytes(), (src / "D2.answer.txt").read_bytes()
+        )
+        prompt = (dst / "E.prompt.txt").read_text()
+        data = json.loads(
+            next(x for x in prompt.splitlines() if x.startswith('{"pivots"'))
+        )
+        self.assertEqual(list(data["prior_sources"]), ["E1"])
+        self.assertEqual(data["delta"]["links"], {"E25": [2]})
+        self.assertEqual(data["prior_answer"], "private verdict")
+        metrics = json.loads((dst / "comparison.json").read_text())
+        self.assertEqual(
+            (
+                metrics["codex_total"],
+                metrics["review_total"],
+                metrics["incremental_tokens"],
+            ),
+            (110, 220, 187),
+        )
+        self.assertIsNone(metrics["experiment_total"])
+        self.replay("--validate-only", dst, "--order", "E")
+        (dst / "D2.answer.txt").write_text("{}")
+        self.replay("--from-ds", dst, "--order", "E", "--run", ok=False)
+        self.assertEqual((self.root / "dispatches").read_text(), "1")
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+
+    def test_e_budget_resume(self):
+        src = self.initial()
+        self.replay(
+            "--from-ds",
+            src,
+            "--order",
+            "E",
+            "--run",
+            "--ds-token-limit",
+            "76",
+            ok=False,
+        )
+        self.assertFalse((self.root / "calls").exists())
+        dst = next(self.root.rglob("ds-chain.json")).parent
+        (self.root / "powershell.exe").unlink()
+        self.replay("--from-ds", dst, "--order", "E", "--run")
+        new = next(self.root.rglob("E.prompt.txt")).parent
+        self.assertEqual(
+            json.loads((new / "comparison.json").read_text())["incremental_tokens"], 110
+        )
+        self.assertEqual((self.root / "dispatches").read_text(), "1")
+
+    def test_e_reject(self):
+        from unittest.mock import patch
+
+        src = self.initial()
+        for fault, opts in [
+            ("empty", []),
+            ("uncovered", []),
+            ("tamper", []),
+            ("partial", ["--strict-usage"]),
+            ("tools", ["--ds-tool-limit", "1"]),
+            ("", ["--delta-chars", "15"]),
+        ]:
+            with patch.dict(os.environ, FAULT=fault):
+                self.replay("--from-ds", src, "--order", "E", "--run", *opts, ok=False)
+        p = src / "D2.answer.txt"
+        obj = json.loads(p.read_text())
+        obj["followups"][1] = obj["followups"][0]
+        for tasks in [obj["followups"], []]:
+            runner.write(
+                p,
+                dict(obj, followups=tasks, verdicts=[dict(status="support", refs=[1])]),
+            )
+            self.replay("--from-ds", src, "--order", "E", "--run", ok=False)
+        self.replay("--order", "E", "--run", ok=False)
+        self.assertEqual(len((self.root / "dispatches").read_text()), 6)
+        self.assertFalse((self.root / "calls").exists())
 
     def test_d3_only(self):
         d2 = self.make_d2()
@@ -625,7 +750,7 @@ class Nova(unittest.TestCase):
             HOME=str(self.root),
             PATH=str(self.root),
             EXPECTED_ORDER="D"
-            if "D" in args or "D2" in args or "D3" in args
+            if "D" in args or "D2" in args or "D3" in args or "E" in args
             else "CAB",
         )
         result = subprocess.run(

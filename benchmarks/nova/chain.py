@@ -97,7 +97,8 @@ def expression(expr, lines, clean, manifest, depth=0):
     return result
 
 
-def extend(clean, manifest, refs, packet, audit, delta):
+def validate_delta(clean, manifest, refs, delta, count, *, allow_empty_checks=False):
+    """Check new source lines, coverage and arithmetic without assuming a review format."""
     require(
         isinstance(delta, dict) and set(delta) == {"refs", "checks", "unresolved"},
         "ds-chain.json 字段不符",
@@ -107,9 +108,13 @@ def extend(clean, manifest, refs, packet, audit, delta):
         isinstance(additions, list) and 1 <= len(additions) <= 12,
         "需要 1–12 段新增证据",
     )
-    require(isinstance(checks, list) and 1 <= len(checks) <= 8, "需要 1–8 个确定性核算")
-    data = json.loads(packet)
-    questions = set(range(1, len(data["pivots"]) + 1))
+    require(
+        isinstance(checks, list)
+        and (0 if allow_empty_checks else 1) <= len(checks) <= 8,
+        "核算数量无效",
+    )
+    sources = {}
+    questions = set(range(1, count + 1))
 
     def valid(ids):
         return (
@@ -150,7 +155,7 @@ def extend(clean, manifest, refs, packet, audit, delta):
                 seen.add((name, n))
         if new:
             require(excerpt, f"E{i} 与已选原文完全重复")
-            data["sources"][f"E{i}"] = [name, *excerpt]
+            sources[f"E{i}"] = [name, *excerpt]
     require(covered == questions, "每题须有补证或明确标记未决")
     computed = []
     for i, c in enumerate(checks, 1):
@@ -163,6 +168,14 @@ def extend(clean, manifest, refs, packet, audit, delta):
         except ValueError as exc:
             raise ValueError(f"核算 #{i}: {exc}") from None
         computed.append({**c, "result": result})
+    return dict(sources=sources, links=links, unresolved=gaps, calculations=computed)
+
+
+def extend(clean, manifest, refs, packet, audit, delta):
+    data = json.loads(packet)
+    extra = validate_delta(clean, manifest, refs, delta, len(data["pivots"]))
+    data["sources"].update(extra["sources"])
+    links, gaps, computed = extra["links"], extra["unresolved"], extra["calculations"]
     data.update(links=links, unresolved=gaps)
     data["calculations"].extend(computed)
     data["notation"] = (
@@ -176,7 +189,7 @@ def extend(clean, manifest, refs, packet, audit, delta):
         arm="D3",
         coverage="extended",
         baseline_selected=audit["selected"],
-        selected=list(range(1, len(refs) + len(additions) + 1)),
+        selected=list(range(1, len(refs) + len(links) + 1)),
         packet_chars=len(raw),
         unique_extra_lines=audit["unique_extra_lines"]
         + sum(len(data["sources"][k]) - 1 for k in links),

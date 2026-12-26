@@ -23,6 +23,7 @@ sys.path.insert(0, str(HERE.parents[1]))
 from caseweave.core import Book, capture, require
 from caseweave.handoff import FORMAT
 import chain
+import dispatch
 
 ORDERS = ("ABC", "ACB", "BAC", "BCA", "CAB", "CBA")
 
@@ -386,7 +387,7 @@ def codex(prompt, clean, model, closed=False):
 
 
 def stages_for(order):
-    return (order,) if order in ("D2", "D3") else tuple(order)
+    return (order,) if order in ("D2", "D3", "E") else tuple(order)
 
 
 def comparison(results):
@@ -402,10 +403,15 @@ def comparison(results):
             round(100 * (value / base - 1), 2) if base and value is not None else None
         )
 
-    stages = [k for k in ("A", "B", "C", "D", "D2", "D3") if k in results]
-    extra = [k for k in ("DS_review", "DS_chain") if k in results]
+    stages = [k for k in ("A", "B", "C", "D", "D2", "D3", "E") if k in results]
+    extra = [
+        k
+        for k in ("DS_review", "DS_chain", "D2_initial", "DS_dispatch")
+        if k in results
+    ]
     return {
         "codex_total": total(stages),
+        **({"review_total": total(["D2_initial", "E"])} if "E" in stages else {}),
         "experiment_total": total(["DS", *extra, *stages]),
         "codex_delta_pct": {
             f"{x}_vs_{y}": relative(x, y)
@@ -416,7 +422,7 @@ def comparison(results):
             k: total(
                 "C"
                 if k == "C"
-                else ["DS", *(extra if k in ("D", "D2", "D3") else []), k]
+                else ["DS", *(extra if k in ("D", "D2", "D3", "E") else []), k]
             )
             for k in stages
         },
@@ -459,7 +465,9 @@ def save(out, results):
             meta.get("review_origin") == "supplement"
             or meta.get("chain_origin") == "new"
         ):
-            ds_tokens = results["DS_chain" if order == "D3" else "DS_review"]["total"]
+            ds_tokens = results[
+                {"D3": "DS_chain", "E": "DS_dispatch"}.get(order, "DS_review")
+            ]["total"]
             cx = metrics["codex_total"]
             metrics["incremental_tokens"] = (
                 ds_tokens + cx if ds_tokens is not None and cx is not None else None
@@ -638,18 +646,25 @@ def latest_d2():
     return max(candidates)[1]
 
 
-def investigate_links(out, manifest, results):
+def investigate_links(out, manifest, results, budget=None):
+    stage = "DS_dispatch" if budget else "DS_chain"
     tmp, version = windows.probe()
     meta = json.loads((out / "run.json").read_text())
     meta.update(chain_dsh=version, chain_origin="new")
     write(out / "run.json", meta)
-    (out / "chain-job.txt").write_text(chain.JOB, encoding="utf8")
+    (out / "chain-job.txt").write_text(
+        dispatch.job(budget) if budget else chain.JOB, encoding="utf8"
+    )
     with tempfile.TemporaryDirectory(dir=tmp, prefix="nova-") as name:
         win = Path(name).resolve()
         folder = win / "testbed"
         shutil.copytree(out / "testbed", folder)
         hashes = dict(manifest)
-        for n in ("ds-report.md", "ds-refs.json", "ds-review.json"):
+        for n in (
+            ("dispatch.json", "ds-refs.json")
+            if budget
+            else ("ds-report.md", "ds-refs.json", "ds-review.json")
+        ):
             shutil.copyfile(out / n, folder / n)
             hashes[n] = meta["input_sha256"][n]
         shutil.copyfile(out / "chain-job.txt", win / "job.txt")
@@ -661,14 +676,14 @@ def investigate_links(out, manifest, results):
             stats, _ = summarize(
                 (err.stdout or b"").decode("utf8", errors="replace"), True
             )
-            results["DS_chain"] = dict(**stats, status="timeout")
-            raise ValueError("DS 补证超时，未启动 D3") from None
+            results[stage] = dict(**stats, status="timeout")
+            raise ValueError("DS 补证超时，未启动复审") from None
         stats, _ = summarize(run.stdout, True)
-        results["DS_chain"] = dict(
+        results[stage] = dict(
             **stats, status="failed" if run.returncode else "unverified"
         )
         write(out / "usage.json", results)
-        require(run.returncode == 0, "DS 补证失败，未启动 D3")
+        require(run.returncode == 0, "DS 补证失败，未启动复审")
         require(
             folder.resolve() == folder
             and all(
@@ -705,7 +720,9 @@ def evaluate(
     validate_only=False,
     supplement=False,
     baseline=None,
+    budget=None,
 ):
+    stage = "DS_dispatch" if order == "E" else "DS_chain"
     clean = out / "testbed"
     try:
         prompts = packets(out, clean, out / "ledger", manifest)
@@ -714,7 +731,7 @@ def evaluate(
         if supplement:
             require(order == "D" and not validate_only, "补生成仅支持单独 D 组")
             supplement_review(out, clean, refs, results)
-        if "D" in order:
+        if "D" in order or order == "E":
             plan = None
             if supplement or (out / "ds-review.json").exists():
                 plan = json.loads(checked_output(out, "ds-review.json"))
@@ -722,7 +739,7 @@ def evaluate(
             packet, audit = review.compile_packet(clean, refs, plan, "ISSUE.md")
             prefix = (clean / "ISSUE.md").read_text() + "\n" + TASK + review.RULES
             suffix = "\n" + review.RESPONSE
-            arm = order if order in ("D2", "D3") else "D"
+            arm = order if order in ("D2", "D3", "E") else "D"
             if arm == "D2":
                 original_hash = hashlib.sha256(
                     (prefix + packet + suffix).encode()
@@ -748,13 +765,13 @@ def evaluate(
                     f"D2 保持问题不变，证据 {len(original_ids)} → {len(audit['selected'])} 段",
                     flush=True,
                 )
-            if arm == "D3":
+            if arm in ("D3", "E"):
                 require(
                     plan is not None
                     and isinstance(baseline, dict)
                     and baseline.get("arm") == "D2"
                     and baseline.get("protocol") == "pivots-v1",
-                    "D3 需要 pivots-v1 D2 基线",
+                    f"{order} 需要 pivots-v1 D2 基线",
                 )
                 packet, audit = review.compile_packet(
                     clean, refs, plan, "ISSUE.md", all_refs=True
@@ -766,16 +783,44 @@ def evaluate(
                 )
                 write(out / "d2-baseline.json", baseline)
                 audit["baseline_prompt_sha256"] = digest
-                if "DS_chain" not in results:
+                if arm == "E":
+                    prior = checked_output(out, "D2.answer.txt")
+                    rows = dispatch.tasks(prior, audit)
+                    write(out / "dispatch.json", rows)
+                    meta = json.loads((out / "run.json").read_text())
+                    meta["input_sha256"]["dispatch.json"] = hashlib.sha256(
+                        (out / "dispatch.json").read_bytes()
+                    ).hexdigest()
+                    write(out / "run.json", meta)
+                    print(
+                        f"E 复用初审，{len(rows)} 项任务，预算 {vars(budget)}",
+                        flush=True,
+                    )
+                if stage not in results:
                     if validate_only:
-                        print("D2 基线通过。尚未生成补证，未校验 D3 材料，未调用模型。")
+                        print("D2 基线通过。尚未生成补证，未校验新增材料，未调用模型。")
                         return
-                    investigate_links(out, manifest, results)
+                    investigate_links(out, manifest, results, budget)
                 delta = json.loads(checked_output(out, "ds-chain.json"))
-                packet = chain.extend(clean, manifest, refs, packet, audit, delta)
-                results["DS_chain"]["status"] = "ok"
+                if arm == "E":
+                    try:
+                        dispatch.gate(results[stage], budget)
+                    except ValueError:
+                        results[stage]["status"] = "budget-stop"
+                        raise
+                    packet = dispatch.incremental(
+                        clean, manifest, refs, packet, audit, prior, delta, budget
+                    )
+                    prefix += dispatch.RULES
+                    require(
+                        len(prefix + packet + suffix) <= budget.prompt,
+                        "复审提示词过长，停止复审",
+                    )
+                else:
+                    packet = chain.extend(clean, manifest, refs, packet, audit, delta)
+                results[stage]["status"] = "ok"
                 print(
-                    f"D3 新增 {len(delta['refs'])} 段，核算 {len(delta['checks'])} 项，DS 未决 {delta['unresolved']}",
+                    f"{arm} 新增 {len(delta['refs'])} 段，核算 {len(delta['checks'])} 项，DS 未决 {delta['unresolved']}",
                     flush=True,
                 )
             prompts[arm] = prefix + packet + suffix
@@ -800,17 +845,18 @@ def evaluate(
         OSError,
         subprocess.SubprocessError,
     ) as exc:
-        if order == "D3":
+        if order in ("D3", "E"):
             if isinstance(exc, ValueError):
                 write(
                     out / "chain-error.json",
                     {"error": str(exc), "codex_started": False},
                 )
-            if "DS_chain" in results and results["DS_chain"]["status"] not in (
+            if stage in results and results[stage]["status"] not in (
+                "budget-stop",
                 "failed",
                 "timeout",
             ):
-                results["DS_chain"]["status"] = "invalid-evidence"
+                results[stage]["status"] = "invalid-evidence"
         elif "DS_review" in results:
             if results["DS_review"]["status"] not in ("failed", "timeout"):
                 results["DS_review"]["status"] = "invalid-evidence"
@@ -828,7 +874,7 @@ def evaluate(
         (out / f"{stage}.prompt.txt").write_text(prompt, encoding="utf8")
         print("运行 Codex", stage, model, "medium", flush=True)
         try:
-            proc = codex(prompt, clean, model, closed=stage in ("D", "D2", "D3"))
+            proc = codex(prompt, clean, model, closed=stage in ("D", "D2", "D3", "E"))
         except subprocess.TimeoutExpired as err:
             output = (err.stdout or b"").decode("utf8", errors="replace")
             stats, _ = summarize(output)
@@ -844,7 +890,7 @@ def evaluate(
         )
         stats["prompt_chars"] = len(prompt)
         stats["retrieval"] = review.retrieval(events(proc.stdout), refs)
-        if stage in ("D", "D2", "D3"):
+        if stage in ("D", "D2", "D3", "E"):
             ok = (
                 ok
                 and not stats["retrieval"]["tool_events"]
@@ -854,7 +900,7 @@ def evaluate(
         if not ok:
             category = diagnosis(proc.stdout, proc.stderr)
             if (
-                stage in ("D", "D2", "D3")
+                stage in ("D", "D2", "D3", "E")
                 and proc.returncode == 0
                 and category == "unknown"
             ):
@@ -865,17 +911,25 @@ def evaluate(
                 flush=True,
             )
         (out / f"{stage}.answer.txt").write_text(answer, encoding="utf8")
+        if stage == "D2" and ok:
+            meta = json.loads((out / "run.json").read_text())
+            meta["output_sha256"] = {
+                "D2.answer.txt": hashlib.sha256(answer.encode()).hexdigest()
+            }
+            write(out / "run.json", meta)
         save(out, results)
         require(ok, f"Codex {stage} 未正常完成。已停止，请核对用量。")
 
 
-def restore(source, out, model, order=None, version=None, supplement=False):
+def restore(
+    source, out, model, order=None, version=None, supplement=False, budget=None
+):
     """Read a previous DS run, rebuilding all model inputs from the pinned archive."""
-    if order == "D3" and source == Path("latest-D2"):
+    if order in ("D3", "E") and source == Path("latest-D2"):
         source = latest_d2()
     source = source.expanduser().resolve(strict=True)
-    if order == "D3":
-        print("D3 来源", source, flush=True)
+    if order in ("D3", "E"):
+        print(order, "来源", source, flush=True)
     meta = json.loads(checked_output(source, "run.json"))
     require(
         isinstance(meta, dict)
@@ -886,7 +940,8 @@ def restore(source, out, model, order=None, version=None, supplement=False):
     # Extra paid arms require explicit consent even when replaying an ABCD source.
     order = order or (meta.get("order") if meta.get("order") in ORDERS else None)
     require(
-        order in (*ORDERS, *FOUR, "D", "D2", "D3"), "请用 --order 显式指定要运行的组"
+        order in (*ORDERS, *FOUR, "D", "D2", "D3", "E"),
+        "请用 --order 显式指定要运行的组",
     )
     usage = json.loads(checked_output(source, "usage.json", limit=8_000_000))
     require(
@@ -905,18 +960,20 @@ def restore(source, out, model, order=None, version=None, supplement=False):
         )
         baseline = json.loads(checked_output(source, "review.json"))
         require((source / "ds-review.json").is_file(), "D2 缺少已保存的 ds-review.json")
-    reuse_chain = order == "D3" and meta.get("order") == "D3"
-    if order == "D3":
+    reuse_chain = order in ("D3", "E") and meta.get("order") == order
+    if order == "E":
+        budget = budget or dispatch.Budget()
+    if order in ("D3", "E"):
         require(
             meta.get("model") == model and meta.get("effort") == "medium",
-            "D3 需要相同模型和 medium 强度",
+            f"{order} 需要相同模型和 medium 强度",
         )
         if not reuse_chain:
             require(
                 meta.get("order") == "D2"
                 and isinstance(usage.get("D2"), dict)
                 and usage["D2"].get("status") == "ok",
-                "D3 需要已完成的 D2 结果目录",
+                f"{order} 需要已完成的 D2 结果目录",
             )
         baseline = json.loads(
             checked_output(source, "d2-baseline.json" if reuse_chain else "review.json")
@@ -924,7 +981,7 @@ def restore(source, out, model, order=None, version=None, supplement=False):
         require(
             meta.get("review_plan") is True
             and isinstance(meta.get("input_sha256"), dict),
-            "D3 缺少冻结输入",
+            f"{order} 缺少冻结输入",
         )
     ds = usage["DS"]
     require(
@@ -954,7 +1011,7 @@ def restore(source, out, model, order=None, version=None, supplement=False):
     )
     hashes = {}
     names = ["ds-report.md", "ds-refs.json", "job.txt"]
-    if "D" in order and (
+    if ("D" in order or order == "E") and (
         (source / "ds-review.json").exists()
         or "D" in str(meta.get("order"))
         and meta.get("review_plan", True)
@@ -965,7 +1022,7 @@ def restore(source, out, model, order=None, version=None, supplement=False):
         "已有复核清单，请去掉 --supplement-review 直接复用",
     )
     results = {"DS": ds}
-    reused = "D" in order and meta.get("review_origin") in (
+    reused = ("D" in order or order == "E") and meta.get("review_origin") in (
         "supplement",
         "reused-supplement",
     )
@@ -986,18 +1043,38 @@ def restore(source, out, model, order=None, version=None, supplement=False):
         results["DS_review"].update(
             extra["totals"], audit=extra["audit"], uncached_input=None
         )
+    if order == "E":
+        initial = usage.get("D2_initial" if reuse_chain else "D2")
+        require(
+            isinstance(initial, dict) and initial.get("status") == "ok",
+            "缺少初审用量记录",
+        )
+        stats = telemetry(initial["steps"], initial["started"])
+        results["D2_initial"] = {
+            k: initial[k]
+            for k in ("steps", "started", "tools", "failed_tools", "status")
+        }
+        results["D2_initial"].update(
+            stats["totals"],
+            audit=stats["audit"],
+            uncached_input=initial.get("uncached_input"),
+        )
+        if reuse_chain:
+            names.append("D2.answer.txt")
     if reuse_chain:
-        prior = usage.get("DS_chain")
+        stage = "DS_dispatch" if order == "E" else "DS_chain"
+        prior = usage.get(stage)
         require(
             isinstance(prior, dict)
-            and prior.get("status") in ("ok", "invalid-evidence", "unverified"),
+            and prior.get("status")
+            in ("ok", "invalid-evidence", "unverified", "budget-stop"),
             "无可复用的 DS 补证",
         )
         stats = telemetry(prior["steps"], prior["started"])
-        results["DS_chain"] = {
+        results[stage] = {
             k: prior[k] for k in ("steps", "started", "tools", "failed_tools", "status")
         }
-        results["DS_chain"].update(
+        results[stage].update(
             stats["totals"], audit=stats["audit"], uncached_input=None
         )
         names.append("ds-chain.json")
@@ -1005,20 +1082,30 @@ def restore(source, out, model, order=None, version=None, supplement=False):
         text = checked_output(source, name)
         (out / name).write_text(text, encoding="utf8")
         hashes[name] = hashlib.sha256(text.encode()).hexdigest()
-    if reused or (order in ("D2", "D3") and "input_sha256" in meta):
+    if reused or (order in ("D2", "D3", "E") and "input_sha256" in meta):
         expected = meta.get("input_sha256")
         require(
             isinstance(expected, dict)
             and all(expected.get(k) == v for k, v in hashes.items()),
             "补生成输入或清单已改变，无法按原始记录复核",
         )
-        if order == "D3" and not reuse_chain:
+        if order in ("D3", "E") and not reuse_chain:
             print("原问题已冻结，正式运行将新增一次 Windows DSH 补证", flush=True)
         else:
             print("重新校验已保存的 ds-review.json，不调用 DSH", flush=True)
+    if order == "E" and not reuse_chain:
+        answer = checked_output(source, "D2.answer.txt")
+        (out / "D2.answer.txt").write_text(answer, encoding="utf8")
+        hashes["D2.answer.txt"] = hashlib.sha256(answer.encode()).hexdigest()
+        require(
+            meta.get("output_sha256", {}).get("D2.answer.txt", hashes["D2.answer.txt"])
+            == hashes["D2.answer.txt"],
+            "初审答案已改变",
+        )
     write(
         out / "run.json",
         {
+            **({"budget": vars(budget)} if order == "E" else {}),
             "codex": version,
             "dsh": meta.get("dsh"),
             "source_review_status": previous["status"] if reused else None,
@@ -1052,6 +1139,7 @@ def restore(source, out, model, order=None, version=None, supplement=False):
         validate_only=version is None,
         supplement=supplement,
         baseline=baseline,
+        budget=budget,
     )
 
 
@@ -1071,7 +1159,7 @@ def main():
         "--from-ds",
         type=Path,
         metavar="DIR",
-        help="配合 --run 复用 DS，D3 从 latest-D2 或指定 D2 补证并复核各一次",
+        help="配合 --run 复用 DS，D3 或 E 从 latest-D2 或指定 D2 补证并复核各一次",
     )
     mode.add_argument("--check", action="store_true", help="检查环境，不调用模型")
     mode.add_argument(
@@ -1079,7 +1167,7 @@ def main():
     )
     parser.add_argument(
         "--order",
-        choices=(*ORDERS, *FOUR, "D", "D2", "D3"),
+        choices=(*ORDERS, *FOUR, "D", "D2", "D3", "E"),
         help="固定 Codex 顺序，默认沿用来源顺序，新调查随机",
     )
     mode.add_argument(
@@ -1097,17 +1185,47 @@ def main():
         action="store_true",
         help="仅 --run --from-ds DIR --order D，额外授权一次 Windows DSH 补生成",
     )
+    parser.add_argument(
+        "--ds-tool-limit", type=int, help="E 补证后复审门槛，默认 20 次"
+    )
+    parser.add_argument(
+        "--ds-token-limit", type=int, help="E 已观测 DS token 门槛，默认 150000"
+    )
+    parser.add_argument("--delta-chars", type=int, help="E 增量字符上限，默认 6000")
+    parser.add_argument(
+        "--strict-usage", action="store_true", help="E 缺失总量时停止复审"
+    )
     args = parser.parse_args()
+    limits = (args.ds_tool_limit, args.ds_token_limit, args.delta_chars)
+    if any(v is not None and v <= 0 for v in limits):
+        parser.error("预算必须为正")
+    if args.order != "E" and (any(limits) or args.strict_usage):
+        parser.error("预算选项仅用于 E")
+    budget = (
+        dispatch.Budget(
+            args.ds_tool_limit or dispatch.Budget.tools,
+            args.ds_token_limit or dispatch.Budget.tokens,
+            args.delta_chars or dispatch.Budget.delta,
+            strict=args.strict_usage,
+        )
+        if args.order == "E"
+        else None
+    )
     if args.supplement_review and not (args.run and args.from_ds and args.order == "D"):
         parser.error("--supplement-review 必须配合 --run --from-ds DIR --order D")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", args.model):
         parser.error("无效模型 ID")
-    if Path("latest-D2") in (args.from_ds, args.validate_only) and args.order != "D3":
-        parser.error("latest-D2 只用于 --order D3")
+    if Path("latest-D2") in (args.from_ds, args.validate_only) and args.order not in (
+        "D3",
+        "E",
+    ):
+        parser.error("latest-D2 只用于 --order D3 或 E")
     if args.from_ds and not args.run:
         parser.error("--from-ds 必须与 --run 一起使用")
-    if args.order in ("D", "D2", "D3") and not (args.from_ds or args.validate_only):
-        parser.error("单独 D、D2 或 D3 组需要 --from-ds 或 --validate-only")
+    if args.order in ("D", "D2", "D3", "E") and not (
+        args.from_ds or args.validate_only
+    ):
+        parser.error("单独 D、D2、D3 或 E 组需要 --from-ds 或 --validate-only")
     if args.diagnose:
         for path in args.diagnose:
             print(
@@ -1116,7 +1234,13 @@ def main():
         return
     if args.validate_only:
         with tempfile.TemporaryDirectory() as tmp:
-            restore(args.validate_only, Path(tmp).resolve(), args.model, args.order)
+            restore(
+                args.validate_only,
+                Path(tmp).resolve(),
+                args.model,
+                args.order,
+                budget=budget,
+            )
         return
     order = args.order or secrets.choice(ORDERS)
     if args.run and not args.from_ds:
@@ -1127,7 +1251,7 @@ def main():
     require(shutil.which("codex"), "WSL 中找不到 Codex")
     from importlib.util import find_spec
 
-    if args.order not in ("D2", "D3"):
+    if args.order not in ("D2", "D3", "E"):
         require(find_spec("mcp") is not None, "请安装项目依赖 python3 -m pip install .")
 
     version = subprocess.check_output(["codex", "--version"], text=True).strip()
@@ -1144,7 +1268,13 @@ def main():
     print("结果目录", out, flush=True)
     if args.from_ds:
         restore(
-            args.from_ds, out, args.model, args.order, version, args.supplement_review
+            args.from_ds,
+            out,
+            args.model,
+            args.order,
+            version,
+            args.supplement_review,
+            budget,
         )
         return
     tmp, dsh_version = windows.probe()

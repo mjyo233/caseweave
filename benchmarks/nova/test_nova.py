@@ -65,6 +65,140 @@ elif what=="codex":
 
 
 class Nova(unittest.TestCase):
+    def legacy(self):
+        src = self.root / "prior"
+        runner.fixture(src)
+        runner.write(
+            src / "run.json",
+            dict(check=False, order="CAB", archive_sha256=runner.DIGEST, dsh="rc.4"),
+        )
+        runner.write(
+            src / "usage.json",
+            {
+                "DS": dict(
+                    status="invalid-evidence",
+                    tools=55,
+                    failed_tools=0,
+                    started=2,
+                    steps=[{"total": 17}, {}],
+                )
+            },
+        )
+        (src / "ds-report.md").write_text("DO_NOT_LEAK_123".ljust(6574, "字") + "\n")
+        runner.write(
+            src / "ds-refs.json",
+            [dict(file="ISSUE.md", start=1, end=1, anchor="Nova")] * 24,
+        )
+        return src
+
+    def replay(self, *args, ok=True):
+        env = dict(
+            os.environ, HOME=str(self.root), PATH=str(self.root), EXPECTED_ORDER="CAB"
+        )
+        result = subprocess.run(
+            [sys.executable, str(HERE), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode == 0, ok, result.stderr + result.stdout)
+        return result
+
+    def test_legacy_resume(self):
+        src = self.legacy()
+
+        def snapshot():
+            return {f: f.stat().st_mtime_ns for f in src.rglob("*")}
+
+        before = snapshot()
+        for name in ("powershell.exe", "wslpath", "codex"):
+            (self.root / name).rename(self.root / (name + ".disabled"))
+        self.assertIn("6574", self.replay("--validate-only", src).stdout)
+        self.assertFalse((self.root / ".local").exists())
+        (self.root / "codex.disabled").rename(self.root / "codex")
+        self.replay("--from-ds", src, ok=False)
+        self.replay("--run", "--from-ds", src)
+        self.assertEqual(before, snapshot())
+        out = next(self.root.rglob("comparison.json")).parent
+        data = json.loads((out / "usage.json").read_text())
+        self.assertEqual(list(data), ["DS", "C", "A", "B"])
+        self.assertEqual(data["DS"]["tools"], 55)
+        self.assertEqual(data["DS"]["audit"]["fields"]["total"]["observed"], 17)
+        self.assertIsNone(data["DS"]["total"])
+        self.assertIsNone(
+            json.loads((out / "comparison.json").read_text())["experiment_total"]
+        )
+        self.assertIn(
+            (src / "ds-report.md").read_text().strip(),
+            (out / "A.prompt.txt").read_text(),
+        )
+        self.assertEqual(
+            json.loads((out / "run.json").read_text())["source_status"],
+            "invalid-evidence",
+        )
+        self.assertTrue(json.loads((out / "validation.json").read_text())["warnings"])
+
+    def test_limits(self):
+        src = self.legacy()
+        for n in (6000, 6001, 8000, 8001, 0):
+            with self.subTest(n=n):
+                (src / "ds-report.md").write_text("中" * n + "\n")
+                r = self.replay("--validate-only", src, ok=0 < n <= 8000)
+                self.assertEqual("警告" in r.stdout, 6000 < n <= 8000)
+
+    def test_collect_errors(self):
+        src = self.legacy()
+        (src / "ds-report.md").write_text("x" * 8001)
+        ref = dict(file="ISSUE.md", start=1, end=1, anchor="Nova")
+        runner.write(
+            src / "ds-refs.json",
+            [
+                {},
+                dict(ref, file="../job.txt"),
+                dict(ref, end=51),
+                dict(ref, anchor="NO_MATCH"),
+            ],
+        )
+        r = self.replay("--run", "--from-ds", src, ok=False)
+        for key in ["8001", "#1", "#2", "#3", "#4"]:
+            self.assertIn(key, r.stderr)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_ref_limits(self):
+        src = self.legacy()
+        log = "logs/control.log"
+        anchor = (src / "testbed" / log).read_text().splitlines()[0][:12]
+        ref = {"file": log, "start": 1, "end": 50, "anchor": anchor}
+        for refs, reason in [
+            ({"bad": 1}, "JSON 数组"),
+            ([ref] * 25, "引用数量"),
+            ([ref] * 24, "超过 16000"),
+        ]:
+            runner.write(src / "ds-refs.json", refs)
+            r = self.replay("--validate-only", src, ok=False)
+            self.assertIn(reason, r.stderr)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_integrity(self):
+        src = self.legacy()
+        (src / "testbed/ISSUE.md").write_text("changed")
+        self.assertIn(
+            "testbed", self.replay("--run", "--from-ds", src, ok=False).stderr
+        )
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_incomplete_usage(self):
+        s = runner.telemetry([{"total": 0, "reasoning": 0}, {}], 3)
+        self.assertIsNone(s["totals"]["total"])
+        self.assertEqual(s["audit"]["fields"]["reasoning"]["observed"], 0)
+        self.assertIsNone(s["audit"]["fields"]["cached"]["observed"])
+        self.assertEqual(s["audit"]["empty_steps"], [2])
+        self.assertEqual(s["audit"]["unmatched_starts"], 1)
+        self.assertEqual(
+            s["audit"]["reasons"], ["missing_end_events", "missing_total_samples"]
+        )
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="含 空格 ")
         self.addCleanup(tmp.cleanup)

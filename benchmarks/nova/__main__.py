@@ -18,7 +18,7 @@ import windows
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from caseweave.core import Book, require
+from caseweave.core import Book, capture, require
 from caseweave.handoff import FORMAT
 
 ORDERS = ("ABC", "ACB", "BAC", "BCA", "CAB", "CBA")
@@ -73,19 +73,23 @@ def fixture(home):
     prompt = prompt.replace(
         "在副本里可以做最小单变量验证", "只设计单变量实验，不编译、不执行工程"
     )
+    prompt = prompt.replace(
+        "最多 6000 中文字符",
+        "目标 5000 字符以内，超过 6000 警告，硬上限 8000。去掉首尾空白后，包含英文、Markdown、空格和换行",
+    )
     prompt += "\n只访问当前工程，使用内置文件工具。不要读取环境变量、凭据或其他目录，不联网。只写规定的两个文件。"
     (home / "job.txt").write_text(prompt, encoding="utf8")
     shutil.copyfile(HERE / "auth-overlay.yml", home / "auth-overlay.yml")
     return manifest
 
 
-def checked_output(folder, name):
+def checked_output(folder, name, limit=100000):
     p = folder / name
     require(
         not folder.is_symlink()
         and not p.is_symlink()
         and p.is_file()
-        and p.stat().st_size <= 100000,
+        and p.stat().st_size <= limit,
         "缺失或无效的 DSH 输出 " + name,
     )
     text = p.read_text(encoding="utf-8-sig")
@@ -94,26 +98,65 @@ def checked_output(folder, name):
 
 
 def packets(folder, clean, state, manifest):
+    errors, warnings = [], []
     report = checked_output(folder, "ds-report.md").strip()
-    refs = json.loads(checked_output(folder, "ds-refs.json"))
-    require(
-        0 < len(report) <= 6000 and isinstance(refs, list) and 1 <= len(refs) <= 24,
-        "DS 报告或引用数量无效",
-    )
+    size = len(report)
+    if not 1 <= size <= 8000:
+        errors.append(f"报告长度 {size}，要求 1–8000 字符")
+    elif size > 6000:
+        warnings.append(f"报告 {size} 字符超过软限制 6000，保留全文")
+    try:
+        refs = json.loads(checked_output(folder, "ds-refs.json"))
+    except json.JSONDecodeError as exc:
+        errors.append(f"引用 JSON 无效，行 {exc.lineno} 列 {exc.colno}")
+        refs = None
+    if not isinstance(refs, list):
+        errors.append("引用应为 JSON 数组")
+        refs = []
+    elif not 1 <= len(refs) <= 24:
+        errors.append(f"引用数量 {len(refs)}，要求 1–24 段")
+
     length = 0
-    for ref in refs:
-        require(
-            isinstance(ref, dict) and set(ref) == {"file", "start", "end", "anchor"},
-            "引用字段不符",
-        )
-        name = ref["file"]
-        require(name in manifest, "禁止引用非原始材料")
-        a, b = ref["start"], ref["end"]
-        require(type(a) == type(b) == int and 1 <= a <= b < a + 50, "无效引用范围")
-        length += sum(
-            len(l) + 1 for l in (clean / name).read_text().splitlines()[a - 1 : b]
-        )
-    require(length <= 16000, "DS 原文引用超过 16000 字符")
+    for index, ref in enumerate(refs, 1):
+        try:
+            require(
+                isinstance(ref, dict)
+                and set(ref) == {"file", "start", "end", "anchor"},
+                "引用字段不符",
+            )
+            name = ref["file"]
+            require(
+                isinstance(name, str) and name in manifest,
+                "禁止引用非原始材料，请核对相对路径和 /",
+            )
+            a, b = ref["start"], ref["end"]
+            require(type(a) == type(b) == int and 1 <= a <= b < a + 50, "无效引用范围")
+            length += sum(
+                len(line) + 1
+                for line in (clean / name).read_text().splitlines()[a - 1 : b]
+            )
+            capture(clean, [ref])
+        except (ValueError, OSError) as exc:
+            errors.append(f"引用 #{index} {str(exc).removeprefix('E1 的')}")
+    if length > 16000:
+        errors.append(f"引用原文 {length} 字符超过 16000")
+    audit = {
+        "report_chars": size,
+        "soft_limit": 6000,
+        "hard_limit": 8000,
+        "refs": len(refs),
+        "evidence_chars": length,
+        "warnings": warnings,
+        "errors": errors,
+    }
+    write(folder / "validation.json", audit)
+    print(
+        f"报告 {size}/8000 字符，引用 {len(refs)}/24 段，已统计原文 {length}/16000 字符",
+        flush=True,
+    )
+    for warning in warnings:
+        print("警告", warning, flush=True)
+    require(not errors, "\n".join(errors))
     book = Book(state)
     book.register("nova", clean)
     # Batch references to respect Caseweave's eight-parent limit.
@@ -152,6 +195,46 @@ def events(stream):
             yield e
 
 
+def telemetry(rows, starts):
+    """Keep partial sums separate from complete metrics, including for legacy runs."""
+    require(
+        isinstance(rows, list)
+        and type(starts) is int
+        and starts >= 0
+        and all(
+            isinstance(r, dict)
+            and all(k in FIELDS and type(v) is int and v >= 0 for k, v in r.items())
+            for r in rows
+        ),
+        "无效的用量记录",
+    )
+    totals, fields = {}, {}
+    for key in FIELDS:
+        missing = [i for i, r in enumerate(rows, 1) if key not in r]
+        count = len(rows) - len(missing)
+        observed = sum(r[key] for r in rows if key in r) if count else None
+        totals[key] = observed if not missing and starts <= len(rows) else None
+        fields[key] = {"observed": observed, "samples": count, "missing_steps": missing}
+    reasons = []
+    if not rows:
+        reasons.append("no_completed_steps")
+    if starts > len(rows):
+        reasons.append("missing_end_events")
+    if any("total" not in row for row in rows):
+        reasons.append("missing_total_samples")
+    return {
+        "totals": totals,
+        "audit": {
+            "usage_complete": totals["total"] is not None,
+            "reasons": reasons,
+            "finished": len(rows),
+            "unmatched_starts": max(0, starts - len(rows)),
+            "empty_steps": [i for i, row in enumerate(rows, 1) if not row],
+            "fields": fields,
+        },
+    }
+
+
 def summarize(stream, ds=False):
     rows = []
     calls = failed = starts = 0
@@ -180,7 +263,9 @@ def summarize(stream, ds=False):
                         failed += 1
             if kind != "turn.completed":
                 continue
-        u = e.get("usage") or {}
+        u = e.get("usage")
+        if not isinstance(u, dict):
+            u = {}
         row = {
             k: u[v]
             for k, v in zip(FIELDS, DS_KEYS if ds else CX_KEYS)
@@ -189,18 +274,19 @@ def summarize(stream, ds=False):
         if not ds and "input" in row and "output" in row:
             row.setdefault("total", row["input"] + row["output"])
         rows.append(row)
-    totals = {
-        k: sum(r[k] for r in rows)
-        if rows and starts <= len(rows) and all(k in r for r in rows)
-        else None
-        for k in FIELDS
-    }
+    stats = telemetry(rows, starts)
+    totals = stats["totals"]
     uncached = None
-    if not ds and totals["input"] is not None and totals["cached"] is not None:
-        if totals["input"] >= totals["cached"]:
-            uncached = totals["input"] - totals["cached"]
+    if (
+        not ds
+        and totals["input"] is not None
+        and totals["cached"] is not None
+        and totals["input"] >= totals["cached"]
+    ):
+        uncached = totals["input"] - totals["cached"]
     return dict(
         **totals,
+        audit=stats["audit"],
         uncached_input=uncached,
         tools=calls,
         failed_tools=failed,
@@ -236,6 +322,7 @@ def codex(prompt, clean):
     with tempfile.TemporaryDirectory() as cwd:
         return subprocess.run(
             cmd + ["-"],
+            check=False,
             cwd=cwd,
             input=prompt,
             text=True,
@@ -292,6 +379,14 @@ def save(out, results):
             *(row[k] if row.get(k) is not None else "NA" for k in keys[1:-1]),
             flush=True,
         )
+        audit = row["audit"]
+        if not audit["usage_complete"]:
+            field = audit["fields"]["total"]
+            observed = field["observed"] if field["observed"] is not None else "NA"
+            print(
+                f"{stage} 总量缺失，已观测 {observed}，有效样本 {field['samples']}/{audit['finished']}，未配对开始事件 {audit['unmatched_starts']}",
+                flush=True,
+            )
     if all(results.get(k, {}).get("status") == "ok" for k in ("DS", "A", "B", "C")):
         metrics = comparison(results)
         write(out / "comparison.json", metrics)
@@ -358,6 +453,11 @@ def execute(out, win, check, order):
     )
     for name in ["ds-report.md", "ds-refs.json"]:
         (out / name).write_text(checked_output(folder, name), encoding="utf8")
+    evaluate(out, manifest, results, order)
+
+
+def evaluate(out, manifest, results, order, validate_only=False):
+    clean = out / "testbed"
     try:
         prompts = packets(out, clean, out / "ledger", manifest)
     except (ValueError, TypeError, KeyError, OSError):
@@ -366,6 +466,9 @@ def execute(out, win, check, order):
         raise
     results["DS"]["status"] = "ok"
     save(out, results)
+    if validate_only:
+        print("离线校验通过，已验证 A/B/C 输入，未调用模型")
+        return
     for stage in order:
         prompt = prompts[stage]
         (out / f"{stage}.prompt.txt").write_text(prompt, encoding="utf8")
@@ -391,20 +494,109 @@ def execute(out, win, check, order):
         require(ok, f"Codex {stage} 未正常完成。已停止，请核对用量。")
 
 
+def restore(source, out, order=None, version=None):
+    """Read a previous DS run, rebuilding all model inputs from the pinned archive."""
+    source = source.expanduser().resolve(strict=True)
+    meta = json.loads(checked_output(source, "run.json"))
+    require(
+        isinstance(meta, dict)
+        and meta.get("archive_sha256") == DIGEST
+        and meta.get("check") is False,
+        "来源不是同一 Nova R7 正式调查",
+    )
+    order = order or meta.get("order")
+    require(order in ORDERS, "原实验顺序无效")
+    usage = json.loads(checked_output(source, "usage.json", limit=8_000_000))
+    require(
+        isinstance(usage, dict) and isinstance(usage.get("DS"), dict),
+        "缺少 DS 用量记录",
+    )
+    ds = usage["DS"]
+    require(
+        ds.get("status") in ("invalid-evidence", "ok", "unverified"),
+        "DS 调查未正常结束",
+    )
+    stats = telemetry(ds["steps"], ds["started"])
+    for field in ("tools", "failed_tools"):
+        require(type(ds.get(field)) is int and ds[field] >= 0, "无效的 DS 工具统计")
+    ds = {
+        key: ds[key] for key in ("status", "steps", "started", "tools", "failed_tools")
+    }
+    ds.update(stats["totals"], audit=stats["audit"], uncached_input=None)
+    manifest = fixture(out)
+    original = source / "testbed"
+    require(
+        original.is_dir() and not original.is_symlink(), "缺少原始 testbed 或为符号链接"
+    )
+    require(
+        all(
+            (original / n).resolve() == original / n
+            and (original / n).is_file()
+            and hashlib.sha256((original / n).read_bytes()).hexdigest() == h
+            for n, h in manifest.items()
+        ),
+        "来源 testbed 与固定题包不一致",
+    )
+    hashes = {}
+    for name in ("ds-report.md", "ds-refs.json", "job.txt"):
+        text = checked_output(source, name)
+        (out / name).write_text(text, encoding="utf8")
+        hashes[name] = hashlib.sha256(text.encode()).hexdigest()
+    write(
+        out / "run.json",
+        {
+            "codex": version,
+            "dsh": meta.get("dsh"),
+            "model": "gpt-6-astra",
+            "effort": "medium",
+            "check": False,
+            "order": order,
+            "archive_sha256": DIGEST,
+            "from_ds": str(source),
+            "source_status": ds["status"],
+            "source_order": meta.get("order"),
+            "input_sha256": hashes,
+        },
+    )
+    if version is not None:
+        print(f"复用 DS，三次 WSL Codex 调用，顺序 {order}", flush=True)
+    evaluate(out, manifest, {"DS": ds}, order, validate_only=version is None)
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(
         description="Nova R7 · Windows DSH + WSL Codex A/B/C"
     )
     mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--validate-only",
+        type=Path,
+        metavar="DIR",
+        help="离线校验 Nova 结果，不调用客户端",
+    )
+    parser.add_argument(
+        "--from-ds",
+        type=Path,
+        metavar="DIR",
+        help="配合 --run 复用 DS，授权三次 Codex 调用",
+    )
     mode.add_argument("--check", action="store_true", help="检查环境，不调用模型")
     mode.add_argument(
         "--run", action="store_true", help="授权一次 DSH 调查和三次 Codex 付费测试"
     )
-    parser.add_argument("--order", choices=ORDERS, help="固定 Codex 顺序，默认随机")
+    parser.add_argument(
+        "--order", choices=ORDERS, help="固定 Codex 顺序，默认沿用来源顺序，新调查随机"
+    )
     args = parser.parse_args()
+    if args.from_ds and not args.run:
+        parser.error("--from-ds 必须与 --run 一起使用")
+    if args.validate_only:
+        with tempfile.TemporaryDirectory() as tmp:
+            restore(args.validate_only, Path(tmp).resolve(), args.order)
+        return
     order = args.order or secrets.choice(ORDERS)
-    if args.run:
+    if args.run and not args.from_ds:
         print(f"一次 Windows DSH 调查，三次 WSL Codex 调用，顺序 {order}", flush=True)
     require(shutil.which("codex"), "WSL 中找不到 Codex")
     from importlib.util import find_spec
@@ -413,26 +605,31 @@ def main():
 
     version = subprocess.check_output(["codex", "--version"], text=True).strip()
     require(
-        subprocess.run(["codex", "login", "status"], capture_output=True).returncode
+        subprocess.run(
+            ["codex", "login", "status"], check=False, capture_output=True
+        ).returncode
         == 0,
         "请先在 WSL 登录 codex",
     )
-    tmp, dsh_version = windows.probe()
     base = Path.home() / ".local/state/caseweave-bench"
     base.mkdir(mode=0o700, parents=True, exist_ok=True)
     out = Path(tempfile.mkdtemp(dir=base, prefix="nova-")).resolve()
     print("结果目录", out, flush=True)
+    if args.from_ds:
+        restore(args.from_ds, out, args.order, version)
+        return
+    tmp, dsh_version = windows.probe()
     write(
         out / "run.json",
-        dict(
-            codex=version,
-            dsh=dsh_version,
-            model="gpt-6-astra",
-            effort="medium",
-            check=args.check,
-            order=order,
-            archive_sha256=DIGEST,
-        ),
+        {
+            "codex": version,
+            "dsh": dsh_version,
+            "model": "gpt-6-astra",
+            "effort": "medium",
+            "check": args.check,
+            "order": order,
+            "archive_sha256": DIGEST,
+        },
     )
     win = Path(tempfile.mkdtemp(dir=tmp, prefix="nova-")).resolve()
     execute(out, win, args.check, order)

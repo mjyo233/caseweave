@@ -8,6 +8,22 @@ python3 benchmarks/nova --run
 
 这条命令授权 **一次 Windows DSH 调查和三次 WSL Codex 调用**。每个客户端都可能在内部发起多轮请求并计费。仅用于随附的合成工程。无自动重跑，不写正式账本，不走 Web 审批，也不受正式版月度预算控制。不要将它用于日常项目。
 
+## 复用已完成的 DS 调查
+
+从仓库根目录执行，DIR 指向同一版本题包生成的旧结果目录。两个入口均跳过 Windows 和 DSH。
+
+```bash
+# 仅离线检查，不调用任何模型或 CLI，临时目录自动清除
+python3 benchmarks/nova --validate-only "$DIR"
+
+# 包含同样的校验，通过后付费运行三次全新 Codex 会话
+python3 benchmarks/nova --from-ds "$DIR" --run
+```
+
+恢复时核对 run.json 的题包摘要和 testbed 内清单文件的哈希，从固定题包重建独立副本。保留原来的 job.txt、报告和引用，使用 usage.json 的 DS 步骤重算统计。新结果目录的 run.json 记录来源、原状态、顺序和交接文件摘要。旧目录保持不变。默认沿用原计划顺序，可用 --order 覆盖。即使已有某组答案，也会重新运行全部三组。每执行一次恢复命令都会重新授权三组，切勿把普通 --run 当成恢复。
+
+新任务建议报告控制在 5000 字符以内。去除首尾空白后，英文、标点、Markdown 和内部换行均计数。6001–8000 字符告警并完整保留，空报告或超过 8000 字符会阻止三组调用。旧协议限制为 6000，跨版本比较请核对 validation.json 的实际长度和告警。引用须为 1–24 段，每段 1–50 行，合计最多 16000 字符，路径使用 /。程序汇总逐条引用错误并核对原文锚点。通过仅表示引用与材料匹配，推断仍需复核。
+
 ## 首次准备
 
 - WSL 需要 Python 3.10+ 和仓库依赖（在虚拟环境运行 `python3 -m pip install .`）。要求 WSL 本地的 codex 已经登录、支持 `gpt-6-astra`、JSON 事件、MCP 和 `--ignore-user-config`。该选项沿用基准 C 的设置，依赖自定义 Codex 配置的路由可能不可用。
@@ -19,13 +35,14 @@ python3 benchmarks/nova --run
 
 1. Windows DSH 以 workspace-write 和 never 在独立临时副本工作。需要额外审批的工具会被拒绝。回收两个输出，校验原工程哈希、原文锚点、引用范围和数量。
 2. A 获得问题和 DS 报告。B 通过源码树中的 Caseweave Book 生成 Blind 包，只用 DS 引用在干净副本中提取原文。C 仅获得原始问题和共用的任务与输出要求，自行检索，无 DS 报告或选材。三组分别启动全新 gpt-6-astra / medium 会话，均可通过同一套只读 MCP 工具检索干净副本。报告和 DS 工作目录不在检索范围内。不同输入格式和选材也会影响比较。临时工作目录不是强安全隔离。
-3. 每次重新运行 A、B、C，不读取历史 C 组结果。DS 先运行一次，随后随机排列三组，用 run.json 记录实际计划顺序。可用 `--run --order CAB` 指定顺序。重复实验可轮换 ABC、BCA、CAB，降低固定先后次序造成的偏差。缓存预热和客户端附加上下文仍可能影响结果。CLI 提示最多 16 次工具调用，非硬性计费上限。请人工核对首选组件、函数、数值链与验证方案，程序不会把成功返回等同于答对。
+3. 每次重新运行 A、B、C，不读取历史 C 组结果。新调查先运行一次 DS，随后随机排列三组，用 run.json 记录实际计划顺序。可用 `--run --order CAB` 指定顺序。重复实验可轮换 ABC、BCA、CAB，降低固定先后次序造成的偏差。缓存预热和客户端附加上下文仍可能影响结果。CLI 提示最多 16 次工具调用，非硬性计费上限。请人工核对首选组件、函数、数值链与验证方案，程序不会把成功返回等同于答对。
 
 ## 结果和失败处理
 
 每次独立结果位于 `~/.local/state/caseweave-bench/nova-*/`。run.json 是客户端版本与请求配置，ds-report.md 和 ds-refs.json 是原始交接材料，A/B/C 的 prompt.txt 和 answer.txt 供复核。usage.csv 为逐组汇总，usage.json 保留各步数字。只提取 CLI 报告的用量，不保存原始推理流。客户端本身可能另存会话。
 
 - comparison.json 的 codex_delta_pct 分别给出 A 对 C、B 对 C、B 对 A 的 Codex 总 token 变化，负值代表减少。standalone_workflow_tokens 按独立运行的口径列出 DS+A、DS+B、C。不要将这三项相加，experiment_total 才是实际整轮 DS+A+B+C。不同模型的分词和定价不同，不能按合计直接推算费用。
+- usage.json 每组的 audit.usage_complete 只描述总量。fields 按指标提供 observed（可见样本之和）、samples 和 missing_steps（结束事件序号，从 1 开始）。empty_steps 表示没有识别到任何有效数值的步骤，unmatched_starts 表示缺少的结束事件数。reasons 记录可观察到的缺失原因。程序无法恢复客户端未提供的数字。部分和仅供审计，不参与比较。复用时 experiment_total 包含历史 DS 一次，本次新增用量看 codex_total。
 - Codex 的 uncached_input 为本轮输入减去缓存命中。DSH 路由的缓存统计口径不统一，此列留空。
 - DSH 按 step_end.usage 逐步累加，直接使用提供方 totalTokens。inputTokens 和缓存口径按路由而异，不能盲目相加。DS 调查只计一次。
 - Codex 读取 turn.completed.usage，通常总量为输入加输出。缓存命中和推理分别为子项，不重复计入。缺失或不完整的指标显示 NA、空格或 null，和实际零值分开。该实验不估算美元费用。

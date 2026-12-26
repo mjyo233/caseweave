@@ -295,7 +295,31 @@ def summarize(stream, ds=False):
     ), answer
 
 
-def codex(prompt, clean):
+def diagnosis(stream, stderr=""):
+    """Classify explicit errors only. Never persist client text or rollout content."""
+    errors = []
+    for event in events(stream):
+        if event.get("type") == "event_msg":
+            event = event.get("payload")
+        if isinstance(event, dict) and event.get("type") in (
+            "error", "turn.failed", "stream_error", "turn_aborted"
+        ):
+            errors.append(json.dumps(event, ensure_ascii=False))
+    patterns = (
+        ("quota_or_rate_limit", r"\b429\b|rate.limit|usage.limit|insufficient.quota"),
+        ("model_unavailable", r"model_not_found|unsupported_model|model.{0,120}(not supported|not available|unavailable|does not exist|not found)|do not have access to.{0,40}model"),
+        ("authentication", r"\b(401|403)\b|unauthorized|login required|invalid.api.key"),
+        ("mcp_startup", r"mcp.{0,120}(failed|timed out|error)"),
+        ("network", r"connection refused|connection reset|dns error|error sending request|timed out"),
+    )
+    for text in ("\n".join(errors), stderr):
+        for category, pattern in patterns:
+            if re.search(pattern, text, re.I):
+                return category
+    return "unknown"
+
+
+def codex(prompt, clean, model):
     settings = [
         "project_doc_max_bytes=0",
         "features.shell_tool=false",
@@ -314,7 +338,7 @@ def codex(prompt, clean):
         "--sandbox",
         "read-only",
         "-m",
-        "gpt-6-astra",
+        model,
         "--json",
     ]
     for setting in settings:
@@ -402,7 +426,7 @@ def save(out, results):
             print(label, "NA" if value is None else f"{value:+.2f}%")
 
 
-def execute(out, win, check, order):
+def execute(out, win, check, order, model):
     clean = out / "testbed"
     manifest = fixture(out)
     folder = win / "testbed"
@@ -453,10 +477,10 @@ def execute(out, win, check, order):
     )
     for name in ["ds-report.md", "ds-refs.json"]:
         (out / name).write_text(checked_output(folder, name), encoding="utf8")
-    evaluate(out, manifest, results, order)
+    evaluate(out, manifest, results, order, model)
 
 
-def evaluate(out, manifest, results, order, validate_only=False):
+def evaluate(out, manifest, results, order, model, validate_only=False):
     clean = out / "testbed"
     try:
         prompts = packets(out, clean, out / "ledger", manifest)
@@ -472,9 +496,9 @@ def evaluate(out, manifest, results, order, validate_only=False):
     for stage in order:
         prompt = prompts[stage]
         (out / f"{stage}.prompt.txt").write_text(prompt, encoding="utf8")
-        print("运行 Codex", stage, flush=True)
+        print("运行 Codex", stage, model, "medium", flush=True)
         try:
-            proc = codex(prompt, clean)
+            proc = codex(prompt, clean, model)
         except subprocess.TimeoutExpired as err:
             output = (err.stdout or b"").decode("utf8", errors="replace")
             stats, _ = summarize(output)
@@ -489,12 +513,16 @@ def evaluate(out, manifest, results, order, validate_only=False):
             and not (stats["tools"] and stats["tools"] == stats["failed_tools"])
         )
         results[stage] = dict(**stats, status="ok" if ok else "failed")
+        if not ok:
+            category = diagnosis(proc.stdout, proc.stderr)
+            results[stage].update(exit_code=proc.returncode, failure_category=category)
+            print(f"Codex {stage} 失败类别 {category}，退出码 {proc.returncode}", flush=True)
         (out / f"{stage}.answer.txt").write_text(answer, encoding="utf8")
         save(out, results)
         require(ok, f"Codex {stage} 未正常完成。已停止，请核对用量。")
 
 
-def restore(source, out, order=None, version=None):
+def restore(source, out, model, order=None, version=None):
     """Read a previous DS run, rebuilding all model inputs from the pinned archive."""
     source = source.expanduser().resolve(strict=True)
     meta = json.loads(checked_output(source, "run.json"))
@@ -547,7 +575,7 @@ def restore(source, out, order=None, version=None):
         {
             "codex": version,
             "dsh": meta.get("dsh"),
-            "model": "gpt-6-astra",
+            "model": model,
             "effort": "medium",
             "check": False,
             "order": order,
@@ -560,7 +588,7 @@ def restore(source, out, order=None, version=None):
     )
     if version is not None:
         print(f"复用 DS，三次 WSL Codex 调用，顺序 {order}", flush=True)
-    evaluate(out, manifest, {"DS": ds}, order, validate_only=version is None)
+    evaluate(out, manifest, {"DS": ds}, order, model, validate_only=version is None)
 
 
 def main():
@@ -588,12 +616,21 @@ def main():
     parser.add_argument(
         "--order", choices=ORDERS, help="固定 Codex 顺序，默认沿用来源顺序，新调查随机"
     )
+    mode.add_argument("--diagnose", nargs="+", type=Path, metavar="JSONL",
+                      help="离线分类指定 Codex 会话中的错误，不输出原文")
+    parser.add_argument("--model", default="gpt-6-astra", help="三组共用的 Codex 模型 ID")
     args = parser.parse_args()
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", args.model):
+        parser.error("无效模型 ID")
     if args.from_ds and not args.run:
         parser.error("--from-ds 必须与 --run 一起使用")
+    if args.diagnose:
+        for path in args.diagnose:
+            print(path.name, diagnosis(path.read_text(encoding="utf8", errors="replace")))
+        return
     if args.validate_only:
         with tempfile.TemporaryDirectory() as tmp:
-            restore(args.validate_only, Path(tmp).resolve(), args.order)
+            restore(args.validate_only, Path(tmp).resolve(), args.model, args.order)
         return
     order = args.order or secrets.choice(ORDERS)
     if args.run and not args.from_ds:
@@ -616,7 +653,7 @@ def main():
     out = Path(tempfile.mkdtemp(dir=base, prefix="nova-")).resolve()
     print("结果目录", out, flush=True)
     if args.from_ds:
-        restore(args.from_ds, out, args.order, version)
+        restore(args.from_ds, out, args.model, args.order, version)
         return
     tmp, dsh_version = windows.probe()
     write(
@@ -624,7 +661,7 @@ def main():
         {
             "codex": version,
             "dsh": dsh_version,
-            "model": "gpt-6-astra",
+            "model": args.model,
             "effort": "medium",
             "check": args.check,
             "order": order,
@@ -632,7 +669,7 @@ def main():
         },
     )
     win = Path(tempfile.mkdtemp(dir=tmp, prefix="nova-")).resolve()
-    execute(out, win, args.check, order)
+    execute(out, win, args.check, order, args.model)
     shutil.rmtree(win)
     if args.check:
         shutil.rmtree(out)

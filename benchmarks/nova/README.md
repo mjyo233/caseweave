@@ -24,9 +24,20 @@ python3 benchmarks/nova --from-ds "$DIR" --run
 
 新任务建议报告控制在 5000 字符以内。去除首尾空白后，英文、标点、Markdown 和内部换行均计数。6001–8000 字符告警并完整保留，空报告或超过 8000 字符会阻止三组调用。旧协议限制为 6000，跨版本比较请核对 validation.json 的实际长度和告警。引用须为 1–24 段，每段 1–50 行，合计最多 16000 字符，路径使用 /。程序汇总逐条引用错误并核对原文锚点。通过仅表示引用与材料匹配，推断仍需复核。
 
+## 选择模型与排查失败
+
+默认请求 gpt-6-astra。可在 --run 后加 --model MODEL_ID 指定当前账户可用的模型，三组统一使用该 ID 和 medium 推理强度。run.json 记录请求值，无法保证账户权限或后端实际路由。--check 不验证模型权限。切换模型时用同一份 DS 结果重新运行全部三组，程序不会在失败后自动重试或切换模型。
+
+```bash
+# 离线读取指定的本地 Codex 会话文件，不调用模型
+python3 benchmarks/nova --diagnose "$LOG"
+```
+
+该命令仅按错误事件中的关键词分类，不显示会话正文。unknown 表示证据不足。后续运行失败时，usage.json 会记录 Codex 退出码和 failure_category（同时参考标准错误），不保存原始错误流。模型不可用时可换模型，限额、登录、网络或 MCP 问题应先单独排查。
+
 ## 首次准备
 
-- WSL 需要 Python 3.10+ 和仓库依赖（在虚拟环境运行 `python3 -m pip install .`）。要求 WSL 本地的 codex 已经登录、支持 `gpt-6-astra`、JSON 事件、MCP 和 `--ignore-user-config`。该选项沿用基准 C 的设置，依赖自定义 Codex 配置的路由可能不可用。
+- WSL 需要 Python 3.10+ 和仓库依赖（在虚拟环境运行 `python3 -m pip install .`）。要求 WSL 本地的 codex 已经登录、支持所选模型、JSON 事件、MCP 和 `--ignore-user-config`。该选项沿用基准 C 的设置，依赖自定义 Codex 配置的路由可能不可用。
 - Windows 用户需在 PATH 或 npm 默认目录安装 dsh，支持 headless、--patch、--permission-mode、--approval-policy、--json。Windows PowerShell 需要能从 WSL 调用，Windows 临时目录可双向读写。建议先执行 `python3 benchmarks/nova --check`，只做预检，不发起模型任务。
 - 通过 Windows DSH 的临时配置启用已保存凭据，不把 API Key 传给 Python。沿用 Windows headless 的默认模型和路由，**先确认该默认路由使用 DeepSeek**。Web 某个会话的模型选择未必是 headless 默认值。预检不验证余额、实际模型身份或凭据有效性。配置依据见 [DSH headless](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md#credentials)。
 - 无需手工下载、解压或传递材料。nova.zip 是原始 Nova R7 合成题包，内有 238 个 C 文件（其中 216 个板级配置）、两份合计 73,852 行的运行日志和任务说明。使用固定摘要检查一致性。脚本不运行压缩包中的程序。
@@ -34,7 +45,7 @@ python3 benchmarks/nova --from-ds "$DIR" --run
 ## 实验设计
 
 1. Windows DSH 以 workspace-write 和 never 在独立临时副本工作。需要额外审批的工具会被拒绝。回收两个输出，校验原工程哈希、原文锚点、引用范围和数量。
-2. A 获得问题和 DS 报告。B 通过源码树中的 Caseweave Book 生成 Blind 包，只用 DS 引用在干净副本中提取原文。C 仅获得原始问题和共用的任务与输出要求，自行检索，无 DS 报告或选材。三组分别启动全新 gpt-6-astra / medium 会话，均可通过同一套只读 MCP 工具检索干净副本。报告和 DS 工作目录不在检索范围内。不同输入格式和选材也会影响比较。临时工作目录不是强安全隔离。
+2. A 获得问题和 DS 报告。B 通过源码树中的 Caseweave Book 生成 Blind 包，只用 DS 引用在干净副本中提取原文。C 仅获得原始问题和共用的任务与输出要求，自行检索，无 DS 报告或选材。三组分别启动全新会话（默认 gpt-6-astra / medium），均可通过同一套只读 MCP 工具检索干净副本。报告和 DS 工作目录不在检索范围内。不同输入格式和选材也会影响比较。临时工作目录不是强安全隔离。
 3. 每次重新运行 A、B、C，不读取历史 C 组结果。新调查先运行一次 DS，随后随机排列三组，用 run.json 记录实际计划顺序。可用 `--run --order CAB` 指定顺序。重复实验可轮换 ABC、BCA、CAB，降低固定先后次序造成的偏差。缓存预热和客户端附加上下文仍可能影响结果。CLI 提示最多 16 次工具调用，非硬性计费上限。请人工核对首选组件、函数、数值链与验证方案，程序不会把成功返回等同于答对。
 
 ## 结果和失败处理

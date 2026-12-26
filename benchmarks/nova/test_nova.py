@@ -43,7 +43,11 @@ elif what=="powershell.exe":
         emit(type="final",text="done")
 elif what=="codex":
     if "exec" not in sys.argv:print("test version");sys.exit()
-    assert 'gpt-6-astra' in sys.argv and 'resume' not in sys.argv
+    assert sys.argv[sys.argv.index('-m')+1]==os.getenv('EXPECTED_MODEL','gpt-6-astra') and 'resume' not in sys.argv
+    if os.getenv("FAULT")=="model":
+        emit(type="turn.started")
+        emit(type="turn.failed",error=dict(message="The model is not supported secret-example"))
+        sys.exit(1)
     prompt=sys.stdin.read()
     log=home/'calls'
     index=len(log.read_text().splitlines()) if log.exists() else 0
@@ -104,6 +108,34 @@ class Nova(unittest.TestCase):
         )
         self.assertEqual(result.returncode == 0, ok, result.stderr + result.stdout)
         return result
+
+    def test_model_override(self):
+        from unittest.mock import patch
+        src = self.legacy()
+        with patch.dict(os.environ, EXPECTED_MODEL="gpt-5.6-sol"):
+            self.replay("--from-ds", src, "--model", "gpt-5.6-sol", "--run")
+        out = next(self.root.rglob("comparison.json")).parent
+        self.assertEqual(json.loads((out/"run.json").read_text())["model"],"gpt-5.6-sol")
+        self.assertEqual(len((self.root/"calls").read_text().splitlines()),3)
+
+    def test_diagnose(self):
+        log = self.root/"rollout.jsonl"
+        runner.write(log, {"type":"event_msg","payload":{"type":"error","message":"model_not_found private"}})
+        log.write_text(json.dumps(json.loads(log.read_text())))
+        result = self.replay("--diagnose",log)
+        self.assertIn("model_unavailable",result.stdout)
+        self.assertNotIn("private",result.stdout)
+        self.assertEqual(runner.diagnosis('{"type":"message","text":"model_not_found"}'),"unknown")
+        self.assertEqual(runner.diagnosis("", "429 rate limit"),"quota_or_rate_limit")
+        self.assertEqual(runner.diagnosis("", "MCP startup failed"),"mcp_startup")
+
+    def test_model_failure(self):
+        self.launch(fault="model")
+        log=next(self.root.rglob("usage.json")).read_text()
+        self.assertNotIn("secret-example",log)
+        usage=json.loads(log)
+        self.assertEqual(usage["A"]["failure_category"],"model_unavailable")
+        self.assertNotIn("B",usage)
 
     def test_legacy_resume(self):
         src = self.legacy()

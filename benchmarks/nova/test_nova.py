@@ -47,7 +47,11 @@ elif what=="codex":
     prompt=sys.stdin.read()
     log=home/'calls'
     index=len(log.read_text().splitlines()) if log.exists() else 0
-    assert ('DO_NOT_LEAK_123' in prompt)==(index==0)
+    arm=os.environ['EXPECTED_ORDER'][index]
+    assert ('DO_NOT_LEAK_123' in prompt)==(arm=='A')
+    assert ('独立判断' in prompt)==(arm=='B')
+    assert '仅返回 JSON 对象' in prompt
+    if arm=='C': assert 'snapshot' not in prompt
     args=json.loads(next(x for x in sys.argv if x.startswith("mcp_servers.nova.args=")).split("=",1)[1])
     assert not (Path(args[1])/'ds-report.md').exists()
     assert 'Nova R7' in prompt
@@ -70,23 +74,27 @@ class Nova(unittest.TestCase):
             p.write_text("#!" + sys.executable + "\n" + FAKE)
             p.chmod(0o700)
 
-    def launch(self, flag="--run", fault=""):
+    def launch(self, flag="--run", fault="", order="ABC"):
         env = dict(
             os.environ,
             HOME=str(self.root),
             PATH=str(self.root) + os.pathsep + os.environ["PATH"],
             FAULT=fault,
+            EXPECTED_ORDER=order,
         )
         p = subprocess.run(
-            [sys.executable, str(HERE), flag], env=env, capture_output=True, text=True
+            [sys.executable, str(HERE), flag, "--order", order],
+            env=env,
+            capture_output=True,
+            text=True,
         )
         self.assertEqual(p.returncode == 0, not fault, p.stderr + p.stdout)
 
     def test_workflow(self):
         self.launch("--check")
         self.assertFalse((self.root / "calls").exists())
-        self.launch()
-        self.assertEqual(len(set((self.root / "calls").read_text().splitlines())), 2)
+        self.launch(order="CBA")
+        self.assertEqual(len(set((self.root / "calls").read_text().splitlines())), 3)
         out = next(self.root.rglob("usage.json"))
         d = json.loads(out.read_text())
         self.assertEqual(d["DS"]["total"], 90)
@@ -95,6 +103,34 @@ class Nova(unittest.TestCase):
         self.assertEqual(d["B"]["reasoning"], 3)
         self.assertNotIn("never-save-this", out.read_text())
         self.assertIn("独立判断", (out.parent / "B.prompt.txt").read_text())
+
+        self.assertEqual(list(d), ["DS", "C", "B", "A"])
+        self.assertEqual(d["C"]["uncached_input"], 60)
+        self.assertEqual(
+            (out.parent / "C.prompt.txt").read_text(),
+            (out.parent / "testbed/ISSUE.md").read_text()
+            + "\n"
+            + runner.QUESTION
+            + "\n\n"
+            + runner.FORMAT,
+        )
+        metrics = json.loads((out.parent / "comparison.json").read_text())
+        self.assertEqual(metrics["experiment_total"], 420)
+        self.assertEqual(
+            metrics["standalone_workflow_tokens"], dict(A=200, B=200, C=110)
+        )
+
+    def test_relative(self):
+        data = {
+            k: dict(total=v) for k, v in zip(["DS", "A", "B", "C"], [None, 80, 60, 100])
+        }
+        metrics = runner.comparison(data)
+        self.assertEqual(
+            metrics["codex_delta_pct"], dict(A_vs_C=-20, B_vs_C=-40, B_vs_A=-25)
+        )
+        self.assertIsNone(metrics["experiment_total"])
+        data["C"]["total"] = 0
+        self.assertIsNone(runner.comparison(data)["codex_delta_pct"]["A_vs_C"])
 
     def test_bad_ref(self):
         self.launch(fault="refs")

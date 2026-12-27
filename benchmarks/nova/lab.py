@@ -72,6 +72,11 @@ def propose(ref, lines):
 
 
 def repair(src):
+    with nova.offline_check(src.parent) as check:
+        return _repair(src, check)
+
+
+def _repair(src, check):
     meta = load(src, "run.json")
     usage = load(src, "usage.json")
     require(meta["order"] == "D2" and meta.get("review_origin") == "cold"
@@ -116,9 +121,8 @@ def repair(src):
         nova.write(dst / "run.json", meta)
         nova.write(dst / "usage.json", usage)
         nova.write(dst / "repair.json", audit)
-        with tempfile.TemporaryDirectory() as check:
-            nova.restore(dst, Path(check).resolve(), meta["model"], "D2")
-            shutil.copyfile(Path(check) / "validation.json", dst / "validation.json")
+        nova.restore(dst, check, meta["model"], "D2")
+        shutil.copyfile(Path(check) / "validation.json", dst / "validation.json")
         final = dst.with_name("fixed-" + dst.name)
         require(not final.exists(), "目标已存在")
         dst.rename(final)

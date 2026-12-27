@@ -405,6 +405,8 @@ class Nova(unittest.TestCase):
         )
         self.assertFalse((self.root / "calls").exists())
         dst = next(self.root.rglob("ds-audit.json")).parent
+        errors = json.loads((dst / "validation.json").read_text())["errors"]
+        self.assertTrue(any("超过 49" in e for e in errors), errors)
         self.replay("--run", "--from-ds", dst, "--order", "E4")
         self.assertEqual((self.root / "vaultcalls").read_text(), "AT")
         resumed = next(self.root.rglob("E4.prompt.txt")).parent
@@ -716,20 +718,34 @@ class Nova(unittest.TestCase):
                 budget,
             )
 
+    def test_invalid_budget_diagnostic(self):
+        for value in ("0", "bad"):
+            result = self.replay("--order", "E", "--run", "--ds-token-limit", value, ok=False)
+            path = Path(result.stderr.strip().split("诊断文件 ")[-1])
+            self.assertEqual(path.name, "validation.json")
+            self.assertIn("预算必须", json.loads(path.read_text())["errors"][0])
+
     def test_e_budget_resume(self):
         src = self.initial()
-        self.replay(
-            "--from-ds",
-            src,
-            "--order",
-            "E",
-            "--run",
-            "--ds-token-limit",
-            "76",
-            ok=False,
-        )
+        from unittest.mock import patch
+        with patch.dict(os.environ, FAULT="tools"):
+            self.replay(
+                "--from-ds",
+                src,
+                "--order",
+                "E",
+                "--run",
+                "--ds-token-limit",
+                "76",
+                "--ds-tool-limit",
+                "1",
+                ok=False,
+            )
         self.assertFalse((self.root / "calls").exists())
         dst = next(self.root.rglob("ds-chain.json")).parent
+        errors = json.loads((dst / "validation.json").read_text())["errors"]
+        self.assertTrue(any("超过 76" in e for e in errors), errors)
+        self.assertTrue(any("DS 调用" in e for e in errors), errors)
         (self.root / "powershell.exe").unlink()
         self.replay("--from-ds", dst, "--order", "E", "--run")
         new = next(self.root.rglob("E.prompt.txt")).parent
@@ -1010,8 +1026,23 @@ class Nova(unittest.TestCase):
         self.assertEqual(original["pivots"], full["pivots"])
         self.assertEqual(original["calculations"], full["calculations"])
         self.assertEqual(len(full["sources"]), 2)
+        raw, _ = runner.review.compile_packet(self.root, refs, plan, "issue", all_refs=True)
+        overhead = len(raw) - 8100
+        for n in (8000, 8001, 24000, 24001):
+            body = "文" * (n - overhead)
+            (self.root / "sample").write_text("alpha 15\nbeta 10\n" + body)
+            if n == 24001:
+                with self.assertRaisesRegex(ValueError, "24001/24000"):
+                    runner.review.compile_packet(self.root, refs, plan, "issue", all_refs=True)
+                continue
+            raw, info = runner.review.compile_packet(self.root, refs, plan, "issue", all_refs=True)
+            self.assertEqual(len(raw), n)
+            self.assertIn(body, raw)
+            self.assertEqual(bool(info["warnings"]), n > 8000)
+            self.assertEqual(info["packet_budget"]["hard_limit"], 24000)
+        plan["pivots"][0]["refs"].append(3)
         with self.assertRaisesRegex(ValueError, "8000"):
-            runner.review.compile_packet(self.root, refs, plan, "issue", all_refs=True)
+            runner.review.compile_packet(self.root, refs, plan, "issue")
 
     def test_windows_path_fallback(self):
         from unittest.mock import patch

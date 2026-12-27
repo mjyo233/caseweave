@@ -52,6 +52,11 @@ def import_files(src, dst):
 
 
 def prepare(src, base):
+    with nova.offline_check(base) as check:
+        return _prepare(src, base, check)
+
+
+def _prepare(src, base, check):
     base.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(dir=base, prefix="import-") as tmp:
         dst = Path(tmp).resolve()
@@ -80,10 +85,9 @@ def prepare(src, base):
         nova.write(dst/"run.json",meta)
         usage["DS"].update(status="unverified", original_status=status)
         nova.write(dst/"usage.json", usage)
-        with tempfile.TemporaryDirectory() as check:
-            nova.restore(dst, Path(check).resolve(), meta["model"], "D2")
-            for n in ("validation.json", "review.json"):
-                (dst/n).write_bytes((Path(check)/n).read_bytes())
+        nova.restore(dst, check, meta["model"], "D2")
+        for n in ("validation.json", "review.json"):
+            (dst/n).write_bytes((Path(check)/n).read_bytes())
         target = dst.with_name("recovered-"+dst.name)
         require(not target.exists(),"恢复目录冲突")
         dst.rename(target)

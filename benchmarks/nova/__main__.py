@@ -1,6 +1,9 @@
 """Opt-in Nova R7 experiment. This directory is excluded from the distribution."""
 
 import argparse
+from contextlib import contextmanager
+from functools import wraps
+from inspect import signature
 import csv
 import hashlib
 import json
@@ -87,6 +90,53 @@ def write(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
 
 
+def validation_update(out, *, error=None, packet=None, warnings=()):
+    """Merge later admission decisions without losing the evidence audit."""
+    path = out / "validation.json"
+    data = json.loads(path.read_text(encoding="utf8")) if path.exists() else {}
+    if packet is not None:
+        data["packet_budget"] = packet
+    for key, items in (("warnings", warnings), ("errors", str(error).splitlines() if error else ())):
+        entries = data.setdefault(key, [])
+        for item in items:
+            if item and item not in entries:
+                entries.append(item)
+    checkpoint.atomic(path, json.dumps(data, ensure_ascii=False, indent=2).encode())
+
+
+def audited(func):
+    """Include early file limits as well as late packet, delta and usage gates."""
+    sig = signature(func)
+
+    @wraps(func)
+    def run(*args, **kwargs):
+        out = sig.bind(*args, **kwargs).arguments["out"]
+        try:
+            return func(*args, **kwargs)
+        except ValueError as exc:
+            validation_update(out, error=exc)
+            raise
+    return run
+
+
+@contextmanager
+def offline_check(base=None):
+    """Discard temporary inputs, retain the validation record on rejection."""
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp).resolve()
+        try:
+            yield folder
+        except ValueError as exc:
+            validation_update(folder, error=exc)
+            if base is None:
+                base = Path.home() / ".local/state/caseweave-bench"
+            base.mkdir(mode=0o700, parents=True, exist_ok=True)
+            dst = Path(tempfile.mkdtemp(prefix="validation-", dir=base)) / "validation.json"
+            shutil.copyfile(folder / dst.name, dst)
+            print("离线校验失败，诊断文件", dst, flush=True)
+            raise
+
+
 def relay_fixture(home, with_review):
     manifest = corpus.stage(CASE, home / "testbed")
     job = """独立调查 ISSUE.md。仅用内置文件工具读取当前工程，不联网、不执行源码、不访问外部目录或凭据。
@@ -152,10 +202,11 @@ def checked_output(folder, name, limit=None):
     require(
         not folder.is_symlink()
         and not p.is_symlink()
-        and p.is_file()
-        and p.stat().st_size <= limit,
+        and p.is_file(),
         "缺失或无效的 DSH 输出 " + name,
     )
+    size = p.stat().st_size
+    require(size <= limit, f"{name} 大小 {size}/{limit} 字节，拒绝截断")
     text = p.read_text(encoding="utf-8-sig")
     require(not re.search(r"sk-[A-Za-z0-9_-]{16,}", text), "检测到疑似密钥，已停止")
     return text
@@ -557,6 +608,7 @@ def save(out, results):
             print(label, "NA" if value is None else f"{value:+.2f}%")
 
 
+@audited
 def execute(out, win, check, order, model):
     clean = out / "testbed"
     manifest = fixture(out, "D" in order)
@@ -838,8 +890,11 @@ def evaluate(
             # Only a real historical D baseline requires a reduced D packet.
             # Cold D2 and downstream arms verify calculations against all refs.
             expanded = arm in CHAIN_ARMS or (arm == "D2" and cold_d2)
+            def record_budget(packet, warnings):
+                validation_update(out, packet=packet, warnings=warnings)
+
             packet, audit = review.compile_packet(
-                clean, refs, plan, "ISSUE.md", all_refs=expanded
+                clean, refs, plan, "ISSUE.md", all_refs=expanded, on_budget=record_budget
             )
             if arm == "D2":
                 original_hash = None
@@ -856,7 +911,7 @@ def evaluate(
                         "D2 无法重建原 D 提示词，请检查 D 结果来源与版本",
                     )
                     packet, audit = review.compile_packet(
-                        clean, refs, plan, "ISSUE.md", all_refs=True
+                        clean, refs, plan, "ISSUE.md", all_refs=True, on_budget=record_budget
                     )
                 original_ids = sorted({i for pivot in plan["pivots"] for i in pivot["refs"]})
                 audit.update(
@@ -958,7 +1013,7 @@ def evaluate(
                         )
                     require(
                         len(prefix + packet + suffix) <= budget.prompt,
-                        "复审提示词过长，停止复审",
+                        f"{arm} 复审提示词过长 {len(prefix + packet + suffix)}/{budget.prompt}，停止复审",
                     )
                 else:
                     packet = chain.extend(clean, manifest, refs, packet, audit, delta)
@@ -1371,6 +1426,7 @@ def restore_e4(source, out, model, version, budget):
     )
 
 
+@audited
 def restore(
     source, out, model, order=None, version=None, supplement=False, budget=None
 ):
@@ -1637,6 +1693,14 @@ def restore(
     )
 
 
+def budget_error(parser, message):
+    base = Path.home() / ".local/state/caseweave-bench"
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="validation-", dir=base))
+    validation_update(folder, error=message)
+    parser.error(f"{message}，诊断文件 {folder / 'validation.json'}")
+
+
 def main():
     global CASE
     os.umask(0o077)
@@ -1682,18 +1746,24 @@ def main():
         action="store_true",
         help="仅 --run --from-ds DIR --order D，额外授权一次 Windows DSH 补生成",
     )
+    def budget_int(value):
+        try:
+            return int(value)
+        except ValueError:
+            budget_error(parser, "预算必须为整数")
+
     parser.add_argument(
         "--ds-tool-limit",
-        type=int,
+        type=budget_int,
         help=f"E/E3/E4 工具次数门槛，默认 {dispatch.Budget.tools}/{evidence_plan.DEFAULTS.tools}/{vault.DEFAULTS.tools} 仅警告",
     )
     parser.add_argument(
         "--ds-token-limit",
-        type=int,
+        type=budget_int,
         help=f"E/E3/E4 DS token 门槛，默认 {dispatch.Budget.tokens}/{evidence_plan.DEFAULTS.tokens}/{vault.DEFAULTS.tokens} 仅警告",
     )
     parser.add_argument(
-        "--delta-chars", type=int, help="E/E3/E4 增量字符上限，默认 6000/7000/5000"
+        "--delta-chars", type=budget_int, help="E/E3/E4 增量字符上限，默认 6000/7000/5000"
     )
     parser.add_argument(
         "--strict-usage", action="store_true", help="E/E3/E4 缺失总量时停止复审"
@@ -1711,9 +1781,9 @@ def main():
         parser.error("新题请显式选择 --order，首次建议 D2")
     limits = (args.ds_tool_limit, args.ds_token_limit, args.delta_chars)
     if any(v is not None and v <= 0 for v in limits):
-        parser.error("预算必须为正")
+        budget_error(parser, "预算必须为正")
     if args.order not in ("E", "E3", "E4") and (any(limits) or args.strict_usage):
-        parser.error("预算选项仅用于 E、E3 或 E4")
+        budget_error(parser, "预算选项仅用于 E、E3 或 E4")
     defaults = {"E3": evidence_plan.DEFAULTS, "E4": vault.DEFAULTS}.get(
         args.order, dispatch.Budget()
     )
@@ -1758,7 +1828,7 @@ def main():
             )
         return
     if args.validate_only:
-        with tempfile.TemporaryDirectory() as tmp:
+        with offline_check() as tmp:
             restore(
                 args.validate_only,
                 Path(tmp).resolve(),

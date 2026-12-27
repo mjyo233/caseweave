@@ -5,6 +5,7 @@ import operator
 import re
 
 BUDGET = 8000
+D2_LIMIT = 24000
 OPS = {
     "sub": operator.sub,
     "xor": operator.xor,
@@ -71,7 +72,7 @@ def compute(item, lines):
     return {**item, "result": OPS[op](*values)}
 
 
-def compile_packet(clean, refs, plan, issue_path, *, all_refs=False):
+def compile_packet(clean, refs, plan, issue_path, *, all_refs=False, on_budget=None):
     """Use only previously validated refs from the immutable fixture."""
     lengths, warnings = {}, []
     if plan is None:
@@ -145,7 +146,17 @@ def compile_packet(clean, refs, plan, issue_path, *, all_refs=False):
         "calculations": [compute(item, lines) for item in checks],
     }
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    check(len(raw) <= BUDGET, f"复核材料 {len(raw)}/{BUDGET}，请缩小选段，禁止静默截断")
+    size = len(raw)
+    limit = D2_LIMIT if all_refs else BUDGET
+    budget = dict(chars=size, soft_limit=BUDGET, hard_limit=limit,
+                  status="blocked" if size > limit else "warning" if size > BUDGET else "ok")
+    if budget["status"] == "warning":
+        message = f"D2 复核材料 {size} 字符超过软限制 {BUDGET}，保留全文"
+        warnings.append(message)
+        print("警告", message, flush=True)
+    if on_budget is not None:
+        on_budget(budget, warnings)
+    check(size <= limit, f"复核材料 {size}/{limit}，请缩小选段，禁止静默截断")
     return raw, {
         "protocol": protocol,
         "pivot_count": len(pivots),
@@ -153,7 +164,8 @@ def compile_packet(clean, refs, plan, issue_path, *, all_refs=False):
         "warnings": warnings,
         "selected": sorted(selected),
         "unique_extra_lines": len(shown),
-        "packet_chars": len(raw),
+        "packet_chars": size,
+        "packet_budget": budget,
         "checks": data["calculations"],
     }
 

@@ -76,18 +76,25 @@ tasks 是 dispatch.json 的任务 ID 数组，与原审查问题编号无对应�
 def gate(stats, budget):
     require(type(stats["tools"]) is int and stats["tools"] >= 0, "无效工具计数")
     observed = stats["audit"]["fields"]["total"]["observed"]
-    if stats["tools"] > budget.tools:
-        message = f"DS 调用 {stats['tools']} 超过 {budget.tools}"
-        require(not budget.enforce_tools, message + "，暂停复审")
-        print("警告：" + message + "，继续校验证据", flush=True)
-    require(observed is not None, "没有可观测的 DS 总量，暂停复审")
-    if observed > budget.tokens:
-        message = f"DS 已观测 {observed} 超过 {budget.tokens}"
-        require(not budget.enforce_tokens, message + "，暂停复审")
-        print("警告：" + message + "，继续校验证据", flush=True)
+    errors = []
+    for value, limit, enforce, label in (
+        (stats["tools"], budget.tools, budget.enforce_tools, "DS 调用"),
+        (observed, budget.tokens, budget.enforce_tokens, "DS 已观测"),
+    ):
+        if value is None:
+            errors.append("没有可观测的 DS 总量，暂停复审")
+        elif value > limit:
+            message = f"{label} {value} 超过 {limit}"
+            if enforce:
+                errors.append(message + "，暂停复审")
+            else:
+                print("警告：" + message + "，继续校验证据", flush=True)
     if stats["total"] is None:
-        require(not budget.strict, "严格模式下 DS 用量不完整，停止复审")
-        print("警告：DS 用量不完整，预算仅按已观测值检查", flush=True)
+        if budget.strict:
+            errors.append("严格模式下 DS 用量不完整，停止复审")
+        elif observed is not None:
+            print("警告：DS 用量不完整，预算仅按已观测值检查", flush=True)
+    require(not errors, "\n".join(errors))
 
 
 def incremental(clean, manifest, refs, packet, audit, prior, delta, budget):

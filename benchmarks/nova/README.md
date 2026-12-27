@@ -64,7 +64,13 @@ python3 benchmarks/nova --validate-only "$D_DIR" --order D2
 python3 benchmarks/nova --from-ds "$D_DIR" --order D2 --run
 ```
 
-程序重建 D 提示词并核对 review.json 中的 SHA-256。仅扩展 sources 到原调查全部有效引用（最多 24 段），不改 pivots、每题原引用列表、计算或输出要求。保持 medium 和封闭复核，不读取 D 的答案，不调用 Windows DSH，不重跑 A/B/C/D。若复核材料超过 8000 字符，阻止调用，不做截断。
+程序重建 D 提示词并核对 review.json 中的 SHA-256。仅扩展 sources 到原调查全部有效引用（最多 24 段），不改 pivots、每题原引用列表、计算或输出要求。保持 medium 和封闭复核，不读取 D 的答案，不调用 Windows DSH，不重跑 A/B/C/D。D2 按最终序列化的复核材料计字符，包括行号、路径、问题和核算结果。最多 8000 字符正常通过，8001–24000 字符告警并保留全文，超过 24000 字符保留原件并停止复审，不截断、不重试。这是材料字符数，完整提示词还包括工单和指令，不能换算为固定 token 上限。D 组仍限 8000 字符。下游重建 D2 基线时使用同一规则，各组补证和终审预算独立生效。
+
+每次运行的 validation.json 保留原有报告、引用检查和后续预算错误。packet_budget 记录复核材料字符数、软硬限制及状态，warnings 和 errors 分别记录告警和拒绝原因。离线校验或恢复被拒绝时，终端打印单独保存的 validation.json 路径，原调查不变。失败的新题冷启动 D2 可使用以下命令重新校验检查点，追加 --run 才会发起一次 Codex 复审。超硬限制的材料仍须先解决超限问题。
+
+```bash
+.nova-venv/bin/python benchmarks/nova/recover.py ~/.local/state/caseweave-bench/nova-XXXXXXXX
+```
 
 在新目录查看 D2.prompt.txt、D2.answer.txt 和 review.json。baseline_selected 和 selected 分别记录 D 与 D2 的引用编号。usage.json 继承历史 DS 和已有的 DS_review 统计。comparison.json 的 incremental_tokens 只统计新增 D2，不把历史 D 计入，也不计算跨批次差值。测试前可自行核对两次使用的 Codex CLI 版本和账户是否相同。
 

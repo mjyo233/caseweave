@@ -88,6 +88,17 @@ class Checkpoints(unittest.TestCase):
             archive=next(self.out.glob("export/*.zip"))
             with zipfile.ZipFile(archive) as z:
                 self.assertEqual(len(z.read("checkpoints/DS/ds-report.md")),126000)
+            with patch.object(self.nova.review, "D2_LIMIT", 100):
+                with self.assertRaisesRegex(ValueError, "/100"):
+                    recover.prepare(archive, self.out/"recovery")
+            rejection = next((self.out/"recovery").glob("validation-*/validation.json"))
+            data = json.loads(rejection.read_text())
+            self.assertEqual(data["packet_budget"]["status"], "blocked")
+            self.assertEqual(data["report_chars"], 42000)
+            self.assertEqual(len(data["errors"]), 1)
+            self.assertIn("/100", data["errors"][0])
+            self.assertTrue(data["warnings"])
+            self.assertEqual(list(rejection.parent.iterdir()), [rejection])
             for src in [archive,self.out]:
                 target,_,_=recover.prepare(src,self.out/"recovery")
                 self.assertEqual(lab.load(target,"validation.json")["report_chars"],42000)

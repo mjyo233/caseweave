@@ -104,6 +104,16 @@ def parse_review(c, key, text):
               and obj["answer"].strip(), "无答复")
         rows = obj["followups"]
         check(isinstance(rows, list) and len(rows) <= 5, "补证任务格式错误")
+        if m.get("kind") == "d2":
+            verdicts = obj["verdicts"]
+            check(isinstance(verdicts,list) and len(verdicts)==m["pivot_count"] and len(rows)<=3,
+                  "D2 判断或任务数量不匹配")
+            for v in verdicts:
+                check(isinstance(v,dict) and v.get("status") in ("support","refute","unknown")
+                      and isinstance(v.get("refs"),list)
+                      and all(type(i) is int and 1 <= i <= m["snapshots"] for i in v["refs"])
+                      and (rows if v["status"]=="unknown" else v["refs"]), "D2 依据或补证无效")
+            m["verdicts"] = verdicts
         for row in rows:
             check(isinstance(row, dict) and all(isinstance(row.get(k), str)
                   and 0 < len(row[k].strip()) <= 600 for k in ("task", "reason", "stop")), "无效任务")

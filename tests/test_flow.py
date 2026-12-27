@@ -1,0 +1,183 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+from caseweave import flow
+from caseweave.agents import command
+from caseweave.core import Book
+
+OBS = dict(observation="private observation", ids=[1], sources=[
+    dict(file="trial.csv", start=i,end=i,anchor="time=") for i in (1,2)])
+TRACE = dict(derivation="private derivation", assumptions="private assumption", ids=[1,2],
+             checks=[dict(op="sub",args=[[1,1,"0x10"],[2,2,"0.5"]])])
+CHALLENGE = dict(alternative="private rival",test="private counter",gaps="private gap",ids=[2])
+FINAL = dict(report="private conclusion",pivots=[
+    dict(question="Are the clocks aligned?",if_false="Cannot infer ordering",refs=[1])])
+
+
+class FlowTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()/"trial project"
+        self.root.mkdir()
+        (self.root/"trial.csv").write_text("time=0x10\ntime=0.5\n")
+        self.b = Book(self.root.parent/"db")
+        self.b.register("p",self.root)
+        self.start = flow.start(self.b,"p","A","Timing?")
+
+    def submit(self, rev, data):
+        return flow.advance(self.b,"p","A",rev,data)
+
+    def prepare(self):
+        for i, data in enumerate([OBS,TRACE,CHALLENGE]):
+            r = self.submit(i,data)
+            self.assertTrue(r["accepted"],r)
+
+    def test_freeze_blind_and_approval(self):
+        self.prepare()
+        (self.root/"trial.csv").write_text("changed")
+        result = self.submit(3,FINAL)
+        ticket = result["ticket"]
+        r = self.b.detail(ticket)
+        self.assertEqual(r["status"],"pending")
+        self.assertEqual(self.b.overview()["budget"]["held"],0)
+        self.assertNotIn("private",r["prompt"])
+        self.assertIn("time=0.5",r["prompt"])
+        self.assertIn('"result": "15.5"',r["prompt"])
+        self.assertIn("private conclusion",self.b.detail(result["investigation"])["reply"])
+        for scope, amount in [("workspace",1),("brief",self.b.limit+1)]:
+            with self.assertRaises(ValueError):
+                self.b.decide(ticket,"codex",amount,scope=scope)
+        self.b.decide(ticket,"codex",100)
+        self.assertIn("features.shell_tool=false", command(self.b.detail(ticket),"tmp"))
+        with self.assertRaises(ValueError):
+            self.b.decide(ticket,"claude",100)
+        self.b.finish(ticket,json.dumps(dict(answer="unknown",verdicts=[dict(status="unknown",refs=[])],
+                    followups=[dict(task="clock",reason="order",stop="offset")])))
+        self.assertEqual(self.b.followups("p",ticket)[0]["task"],"clock")
+
+    def test_invalid_review_preserved(self):
+        self.prepare()
+        ticket=self.submit(3,FINAL)["ticket"]
+        self.b.decide(ticket,"claude",10)
+        raw=json.dumps(dict(answer="yes",verdicts=[dict(status="support",refs=[3])],followups=[]))
+        self.b.finish(ticket,raw)
+        r=self.b.detail(ticket)
+        self.assertEqual(r["reply"],raw)
+        self.assertNotIn("answer",r["packet"])
+
+    def test_resume_and_overflow(self):
+        self.assertFalse(self.submit(0,FINAL)["accepted"])
+        self.assertFalse(self.submit(0,dict(OBS,ids=[3]))["accepted"])
+        raw="长"*35000
+        bad=self.submit(0,dict(OBS,observation=raw,sources=[dict(OBS["sources"][0],anchor="nope")]))
+        self.assertFalse(bad["accepted"])
+        b = Book(self.b.home)
+        self.assertEqual(flow.start(b,"p","A","")["revision"],0)
+        offset, chunks = 0, []
+        while offset is not None:
+            p=flow.recover(b,"p","A",bad["draft"],offset)
+            chunks.append(p["raw"])
+            offset=p["next_offset"]
+        self.assertEqual(json.loads("".join(chunks))["data"]["observation"], raw)
+        self.prepare()
+        self.assertFalse(self.submit(3,dict(FINAL,pivots=[dict(FINAL["pivots"][0],refs=[9])]))["accepted"])
+        self.assertTrue(self.submit(3,dict(FINAL,report=raw))["accepted"])
+
+    def test_repair_without_resending_report(self):
+        self.prepare()
+        bad=self.submit(3,dict(report="private"*5000,pivots=[]))
+        self.assertFalse(bad["accepted"])
+        ok=self.submit(3,dict(reuse_draft=bad["draft"],pivots=FINAL["pivots"]))
+        self.assertTrue(ok["synthesis"]["truncated"])
+        self.assertEqual(self.b.detail(ok["investigation"])["reply"],"private"*5000)
+        self.assertNotIn("private",self.b.detail(ok["ticket"])["prompt"])
+
+    def test_failed_math_cannot_pass(self):
+        self.submit(0,OBS)
+        for checks in [[],[{"op":"eval","args":[]}],[dict(op="sub",args=[[1,1,"10"],[2,2,"0.5"]])]]:
+            self.assertFalse(self.submit(1,dict(TRACE,checks=checks))["accepted"])
+        self.assertEqual(self.submit(1,TRACE)["phase"],"challenge")
+
+    def test_project_and_issue_boundary(self):
+        draft=self.submit(0,OBS)["draft"]
+        other=self.root.parent/"other"
+        other.mkdir()
+        self.b.register("q",other)
+        for project, issue in [("q","A"),("p","B")]:
+            flow.start(self.b,project,issue,"Timing?")
+            with self.assertRaises(ValueError):
+                flow.recover(self.b,project,issue,draft,0)
+        with self.assertRaises(ValueError):
+            flow.start(self.b,"p","A","different")
+        self.assertFalse(self.submit(1,dict(sources=[dict(OBS["sources"][0],file="../other/file")]))["accepted"])
+
+    def test_stop_and_local(self):
+        self.assertEqual(self.submit(0,dict(stop="no data"))["phase"],"done")
+        flow.start(self.b,"p","B","Trial")
+        for i, data in enumerate([OBS,TRACE,CHALLENGE,dict(report="local",local_only=True)]):
+            r=flow.advance(self.b,"p","B",i,data)
+            self.assertTrue(r["accepted"])
+        self.assertIsNone(r["ticket"])
+        self.assertTrue(all(row["status"]=="done" for row in self.b.overview()["rows"]))
+
+    def test_race(self):
+        self.prepare()
+        with ThreadPoolExecutor(2) as pool:
+            results=list(pool.map(lambda _:self.submit(3,FINAL),range(2)))
+        self.assertEqual(sum(x["accepted"] for x in results),1)
+        self.assertEqual(len({x["ticket"] for x in results}),1)
+        self.assertEqual(len(self.b.overview()["rows"]),2)
+
+    def test_native_linux_config(self):
+        env = dict(os.environ)
+        env.pop("WSL_DISTRO_NAME", None)
+        cfg = json.loads(subprocess.check_output([
+            sys.executable, "-m", "caseweave", "--home", str(self.b.home), "config", "p"
+        ], env=env))["config"]
+        self.assertEqual(cfg["transport"], "stdio")
+        self.assertEqual(cfg["command"], sys.executable)
+        self.assertEqual(cfg["args"], [
+            "-I", "-m", "caseweave", "--home", str(self.b.home), "mcp", "p"
+        ])
+
+    def test_windows_bridge(self):
+        cfg=json.loads(subprocess.check_output([sys.executable,"-m","caseweave","--home",
+            str(self.b.home),"config","p","--windows"],env=dict(os.environ,WSL_DISTRO_NAME="Ubuntu")))["config"]
+        self.assertEqual(cfg["command"],r"C:\Windows\System32\wsl.exe")
+        self.assertEqual(cfg["args"][:5],["-d","Ubuntu","--cd",str(self.root),"--exec"])
+        self.assertEqual(cfg["args"][-3:],[str(self.b.home),"mcp","p"])
+
+
+class Stdio(unittest.IsolatedAsyncioTestCase):
+    async def test_guided(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        with tempfile.TemporaryDirectory() as tmp:
+            book=Book(Path(tmp)/"db")
+            root=Path(tmp)/"files"
+            root.mkdir()
+            book.register("proj",root)
+            (root/"trial.csv").write_text("time=0x10\ntime=0.5\n")
+            params=StdioServerParameters(command=sys.executable,args=[
+                "-m","caseweave","--home",str(book.home),"mcp","proj"])
+            async with stdio_client(params) as (r,w), ClientSession(r,w) as client:
+                self.assertIn("start_investigation",(await client.initialize()).instructions)
+                async def call(name,**args):
+                    result=await client.call_tool(name,dict(issue="A",**args))
+                    self.assertFalse(result.isError,result)
+                    return result.structuredContent
+                state=await call("start_investigation",question="Timing?")
+                bad=await call("advance_investigation",revision=0,data="malformed")
+                self.assertFalse(bad["accepted"])
+                self.assertIn("malformed",(await call("recover_draft"))["raw"])
+                for data in (OBS,TRACE,CHALLENGE,FINAL):
+                    state=await call("advance_investigation",revision=state["revision"],data=data)
+                    self.assertTrue(state["accepted"],state)
+                self.assertEqual(book.detail(state["ticket"])["status"],"pending")

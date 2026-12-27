@@ -4,15 +4,21 @@ const token=location.hash.slice(1)||sessionStorage.cw;
 if(location.hash){sessionStorage.cw=token;history.replaceState(null,'','/')}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const usd=n=>'$'+(n/100).toFixed(2);
-const states={pending:"待审批",running:"运行中",done:"已完成",failed:"失败",rejected:"已退回"};
-const kinds={evidence:"原文",observation:"观察",derivation:"推导",hypothesis:"假设",blind:"独立判断",targeted:"定向审查",continue:"增量复核"};
+const states={investigating:"调查中",pending:"待审批",running:"运行中",done:"已完成",failed:"失败",rejected:"已退回"};
+const kinds={investigation:"分阶段调查",d2:"D2 独立复审",evidence:"原文",observation:"观察",derivation:"推导",hypothesis:"假设",blind:"独立判断",targeted:"定向审查",continue:"增量复核"};
 function audit(r){
  const m=r.packet;
  if(!m.kind)return '';
+ if(m.kind==='investigation')return '<div class="panel"><b>调查 · '+esc(m.phase)+'</b> · v'+esc(m.revision)+' · '+m.sources.length+' 段原文'+
+ (m.ticket?'<br>D2 '+link(m.ticket):'')+'<details><summary>阶段、计算与冻结原文</summary>'+block(JSON.stringify(m,null,2))+'</details></div>';
+
  const links=ids=>ids.map(link).join(' ');
  const ids=JSON.parse(r.inputs);
  return '<div class="panel"><b>'+kinds[m.kind]+'</b> · '+
- (m.history?'引用 '+m.snapshots+' 组原文，新增 '+m.included.length+' 项 · '+r.prompt.length+' 字符'+
+ (m.kind==='d2'?'D2 · '+m.snapshots+' 段原文 · '+m.pivot_count+' 个关键问题 · '+r.prompt.length+' 字符'+
+ '<p>本地调查 '+link(m.investigation)+' · 仅发送问题、原文与核算。请检查选材与措辞，临时目录不提供强隔离。</p>'+
+ (r.status==='done'&&!m.answer?'<p>答复格式异常，请核查原文。</p>':''):
+ m.history?'引用 '+m.snapshots+' 组原文，新增 '+m.included.length+' 项 · '+r.prompt.length+' 字符'+
  (m.base?'<br>上次复核 '+link(m.base):'')+
  (m.kind==='blind'?'<p>仅发送问题与原文。请检查提问、文件名和选材有无暗示。临时目录不提供强隔离。</p>':'')+
  (r.status==='done'&&!m.answer?'<p>答复格式异常，未生成任务，请核查原文。</p>':''):
@@ -51,7 +57,7 @@ async function refresh(force=false){
  $('budget').innerHTML='<div class="line"><small>本月可用预留额度</small><small>'+b.month+'</small></div><b>'+usd(b.remaining)+'</b> <small>/ '+usd(b.limit)+'</small><progress max="'+(b.limit||1)+'" value="'+(b.paid+b.held)+'"></progress><div class="line"><small>已对账 '+usd(b.paid)+'</small><small>待对账 '+usd(b.held)+'</small></div>';
  $('project').innerHTML='<option value="">全部项目</option>'+options(Object.fromEntries(book.projects.map(v=>[v,v])));
  $('project').value=p;
- if(force||!cur||cur.status==='running'||(cur.status!==book.rows.find(x=>x.id===cur.id)?.status))await openItem(cur?.id||visible()[0]?.id,!cur);else list()
+ if(force||!cur||['running','investigating'].includes(cur.status)||(cur.status!==book.rows.find(x=>x.id===cur.id)?.status))await openItem(cur?.id||visible()[0]?.id,!cur);else list()
 }
 function content(r){
  if(tab===1)return block(r.prompt);
@@ -81,7 +87,7 @@ function render(){
  $('export').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));a.download=r.project+'-'+r.issue+'-'+r.id.slice(0,8)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)};
  $('noteBtn').onclick=()=>act('note');
  if(pending){
- if(r.packet.kind==='blind')$('scope').disabled=true;
+ if(['blind','d2'].includes(r.packet.kind))$('scope').disabled=true;
  $('reject').onclick=()=>act('reject');
  $('run').onclick=()=>{let engine=$('engine').value;if(confirm((book.demo?'离线模拟':'真实调用')+' · '+engine+' · '+($('model').value||'默认模型')+'\n'+r.project+' / '+r.issue+' · '+($('scope').checked?'项目目录':'临时目录')+'\n预留 $'+$('money').value+'。确认已检查请求全文和数据授权？'))act(engine)}
  }

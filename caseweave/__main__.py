@@ -1,5 +1,6 @@
 import argparse
 import os
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -40,6 +41,9 @@ def main():
         if name=="add": a.add_argument("root")
     for name in ("web","demo"):
         sub.add_parser(name).add_argument("--port",type=int,default=8731)
+    cfg=sub.add_parser("config")
+    cfg.add_argument("project")
+    cfg.add_argument("--windows",action="store_true",help="Windows DSH → WSL")
     x=sub.add_parser("recover")
     x.add_argument("ticket")
     x.add_argument("--confirmed-stopped",action="store_true",required=True)
@@ -57,6 +61,21 @@ def main():
         book.register(a.project,a.root)
         print("DSH stdio command:",sys.executable)
         print("args:",["-I","-m","caseweave","--home",str(book.home),"mcp",a.project])
+    elif a.cmd=="config":
+        root=book.root(valid(a.project))
+        args=["-I","-m","caseweave","--home",str(book.home),"mcp",a.project]
+        command=sys.executable
+        if a.windows:
+            distro=os.environ.get("WSL_DISTRO_NAME")
+            if not distro:
+                ap.error("请在目标 WSL 发行版中运行")
+            args=["-d",distro,"--cd",str(root),"--exec",command,*args]
+            command=r"C:\Windows\System32\wsl.exe"
+        import hashlib
+        name="cw_"+a.project.replace(".","_")[:18]+"_"+hashlib.sha256(a.project.encode()).hexdigest()[:8]
+        print(json.dumps(dict(id=name,name="@deepseek-ai/dsh-mcp-client",
+                              config=dict(serverName=name,transport="stdio",command=command,args=args)),
+                         ensure_ascii=False,indent=2))
     elif a.cmd=="recover":
         book.finish(a.ticket,"人工确认执行已中断，需对账。",error=True)
     else:

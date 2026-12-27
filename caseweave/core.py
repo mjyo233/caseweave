@@ -194,7 +194,7 @@ class Book(handoff.Investigation):
                 require(r["status"]=="pending","已处理，拒绝重复执行")
                 require(scope in ("brief","workspace"),"未知范围")
                 require(isinstance(model,str) and (not model or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:-]{0,119}",model)),"模型 ID 格式不正确")
-                if handoff.metadata(c,key).get("kind") == "blind":
+                if handoff.metadata(c,key).get("kind") in ("blind", "d2"):
                     require(scope=="brief","独立判断只允许全新简报会话")
                 budget=self.budget(c)
                 require(0<amount<=budget["remaining"],"请检查本月剩余预留空间")

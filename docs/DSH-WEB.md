@@ -1,0 +1,102 @@
+# Caseweave 0.3 · DSH Web 接入指南（Linux 与 Windows + WSL）
+
+日常只需说「用 Caseweave 调查日志里这次超时」。DSH 负责读项目，Caseweave 管理阶段、校验、存档与审批。只会创建 D2 待审批请求，批准前不启动 Codex 或 Claude。DSH 自身仍会使用你的 DeepSeek 额度。
+
+## 1. 安装到 Linux 或 WSL
+
+在运行 DSH 服务的 Linux 主机上，用同一用户安装。Windows DSH 用户在目标 WSL 发行版中执行。首次使用可先运行 `git clone https://github.com/mjyo233/caseweave.git ~/dev/caseweave`。升级前停止旧 Web 与 MCP，备份已有账本。下例使用默认账本，独立虚拟环境不会改 Nova。
+
+```bash
+cd ~/dev/caseweave &&
+git switch main &&
+git pull --ff-only origin main &&
+python3 -m venv .cw-venv &&
+.cw-venv/bin/python -m pip install . &&
+.cw-venv/bin/python -I -c 'from caseweave import flow; from importlib.metadata import version; print(version("caseweave"))'
+```
+
+应打印 0.3.0。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
+
+## 2. 注册项目并生成连接配置
+
+### Linux 原生（包括 DSH 本身在 WSL 中运行）
+
+在仓库根目录运行。示例项目仅注册一次，路径由命令打印。
+
+```bash
+sample="$(mktemp -d "$HOME/cw-sample-XXXXXXXX")" &&
+printf 'normal request=A elapsed=18ms\nslow request=B elapsed=73ms\n' > "$sample/timing.log" &&
+printf '%s\n' "$sample" &&
+.cw-venv/bin/caseweave add sample "$sample" &&
+.cw-venv/bin/caseweave config sample
+```
+
+实际工程把下面的 /work/graphics 换成 DSH 所在主机上已授权的项目根目录。每个工程单独注册，已注册时只执行 config。
+
+```bash
+.cw-venv/bin/caseweave add gfx /work/graphics &&
+.cw-venv/bin/caseweave config gfx
+```
+
+默认配置直接调用虚拟环境内的 Python，不需要激活环境、Windows 互操作或 PowerShell。浏览器即使开在 Windows 上，只要 DSH 服务运行在 Linux，就使用此配置。
+
+### 可选：Windows 上运行 DSH，Caseweave 在 WSL
+
+在 WSL 里生成配置。两边需能访问相同文件，下面以 Windows D 盘为例。
+
+```bash
+.cw-venv/bin/caseweave add gfx /mnt/d/work/graphics &&
+.cw-venv/bin/caseweave config gfx --windows
+```
+
+Windows 方式使用 C:\Windows\System32\wsl.exe 和当前 WSL 发行版，携带绝对路径、分开的参数和虚拟环境 Python。无需依赖 WSL 的 Windows PATH。Windows 启动 WSL 的默认 Linux 用户应与安装时相同。安装路径或发行版改变后重新生成。
+
+## 3. 在 DSH Web 中添加 stdio MCP
+
+打开对应工程，进入 MCP 服务器设置，新增本地 stdio 服务。不同版本的菜单名称可能不同。上一步输出是单个 Cordis 插件条目的 JSON 表示。若界面按字段添加，按下表填写。
+
+| 字段 | 取值 |
+| --- | --- |
+| 服务器名 | config.serverName |
+| 传输 | stdio |
+| 可执行文件 | config.command，Windows 界面中反斜杠只写一次 |
+| 参数 | config.args，保持数组顺序，含空格的路径仍是一个参数 |
+| 环境变量 | 无需给 Caseweave 传 DS 或高级模型密钥 |
+
+若使用 Cordis 配置，把生成的完整对象作为现有插件列表的一个元素，保留 id、name、config，勿覆盖现有列表。JSON 对象也可作为 YAML 的行内映射，置于列表项的 `- ` 后。两种方式选一种。参考 [DSH MCP client](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md)。
+
+每个项目配置一个服务器，仅对相应工作区启用。避免同时暴露无关项目。重载 MCP 或重启 DSH 并开启新会话。工具列表应出现带服务器前缀的 start_investigation、advance_investigation、recover_draft。服务器只管理调查，DSH 本身仍需相应的文件读取权限。保留 DSH 自己的工具授权策略。
+
+## 4. 启动审计页并验收
+
+在安装 Caseweave 的 Linux 或 WSL 主机上另开终端，进入仓库目录，长期运行下列命令。若要用 Codex 或 Claude，先在这个终端确认对应 CLI 的 PATH 和登录。
+
+```bash
+.cw-venv/bin/caseweave web
+```
+
+在浏览器打开打印的完整地址，保留 # 后的凭据，不要分享。与 MCP 通过同一 SQLite 账本通信。
+
+若 Linux 主机在远端，保持服务仅监听回环地址。在本机用 `ssh -N -L 8731:127.0.0.1:8731 用户名@主机` 转发默认端口，随后访问打印的完整地址。
+
+在 DSH Web 打开第二步打印的 Linux 示例目录（Windows DSH 用户可在已注册项目中用同样的两行示例日志验证），发送一句话。
+
+> 用 Caseweave 调查 timing.log 里的耗时差异，工单 SAMPLE-01。
+
+- 检查首先调用 start_investigation，随后按阶段提交。审计页中应看到「调查中」、原始提交、原文及核算。期望差值 55 ms。两行日志不足以证明原因。
+- 正常完成时应有本地调查报告和一张 D2 待审批票，预留为零。材料耗尽主动停止时仅有本地未决报告。示例不需要付费，查看请求全文后可退回。
+- 如果当前 DSH 版本未注入服务器指令，在项目级常驻指令中一次性加入「用户要求 Caseweave 调查时，先调用本项目 start_investigation，按 next 连续调用 advance_investigation，交付后暂停，不自行调用高级模型。」若工具列表都没有，先排查服务器和项目启用范围。
+- 日常可说「用 Caseweave 调查这次启动失败」或「用 Caseweave 查这份报告，只要本地结果」。需要继续时说「继续 Caseweave 工单 SAMPLE-01」。新调查使用新编号，避免意外复用已关闭的目标。
+
+## 5. 真实复审
+
+1. 选 D2 独立复审，查看「请求全文」。核对问题、反事实、原文、数字与授权范围。措辞、路径和选材仍可能暗示结论。DS 的内部报告和草稿留在本地账本。
+2. 选择 Codex 或 Claude Code，填写可用模型 ID（例如 gpt-6-astra）和预留金额，点击「批准并调用一次」。D2 禁用项目目录与旧会话。一次审批最多启动一个 CLI 进程，实际请求次数取决于客户端。临时目录与工具配置不提供系统级隔离。
+3. 结果出现后回到 DSH 说「读取这张复审票的结果，核对反证，只补缺口」，附票号。不会自动向聊天注入结果。每次新增复审仍需批准。默认每月共享 300 美元预留，按账单手工登记，无法硬封顶。失败先对账，不自动重试。
+
+## 恢复与边界
+
+- observe 收集事实，trace 要求实际路径、前提和计算或免算理由，challenge 要求竞争解释、检验与缺口，synthesis 提交报告与关键问题。阶段由 MCP 验收，DSH 决定是否调用工具。不会自动接管聊天、创建四个独立会话或后台继续已中断的 DS。
+- 原文限项目内非隐藏、非符号链接的 UTF-8 文本。使用相对路径、1 起算行号、每段至多 50 行、至少 4 字符锚点。最多 24 段、16000 字符（含定位与行号），相同快照去重。D2 发全部验收原文、1–3 个问题与最多 6 项精确计算，完整提示上限 24000 字符。报告不受该上限限制。只核算字面值，不验证单位、时钟、变量语义或字长。
+- 只要有效工单的提交到达 advance 处理函数，就先保存原始数据，再验证。失败读 error、draft，按当前 revision 修正，可用 reuse_draft 指向同一版本原始对象并替换错误字段。recover_draft 按页读取，审计页可导出 JSON。已收原文冻结，若发现选错证据，另开工单重新选材。无法恢复未发送的上下文、传输失败或磁盘写入失败的内容。
+- 调查、草稿、原文、路径和票据可能含公司机密，勿提交到公共仓库。只在经授权的项目、服务与模型间传递材料。原始提交也会持久化，不要提交密钥。

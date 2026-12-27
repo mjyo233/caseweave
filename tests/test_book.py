@@ -160,7 +160,8 @@ class StdioTests(unittest.IsolatedAsyncioTestCase):
                 await client.initialize()
                 tools=await client.list_tools()
                 self.assertEqual({t.name for t in tools.tools},
-                                 {"submit_review","review_result","record_finding","record_verification","record_evidence","record_claim",
+                                 {"start_investigation","advance_investigation","recover_draft",
+                                  "submit_review","review_result","record_finding","record_verification","record_evidence","record_claim",
                                   "get_case_state","prepare_handoff","get_followups","answer_followup"})
                 base=dict(workspace=str(root),issue="A",question="Q",sources=[])
                 f=await client.call_tool("record_finding",dict(**base,finding="F"))

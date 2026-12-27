@@ -8,6 +8,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from .core import require
+from . import flow
 
 class Source(BaseModel):
     file: str = Field(description="项目内的 UTF-8 文件相对路径")
@@ -18,7 +19,26 @@ class Source(BaseModel):
 def serve_mcp(book,project):
     from mcp.server.fastmcp import FastMCP
     book.root(project)
-    m=FastMCP("caseweave_"+project, log_level="WARNING")
+    m=FastMCP("caseweave_"+project, log_level="WARNING",
+              instructions=f"项目 {project}。"+flow.INSTRUCTIONS)
+
+    @m.tool()
+    def start_investigation(issue:str, question:str="")->dict[str,Any]:
+        """用 Caseweave 调查的默认入口。自行取稳定英文数字短编号 issue（可带 -），
+        question 为中性问题。恢复时只给原 issue。按 next 只读调查，持续 advance，直到 done。"""
+        return flow.start(book, project, issue, question)
+
+    @m.tool()
+    def advance_investigation(issue:str, revision:int, data:Any)->dict[str,Any]:
+        """提交当前阶段 data 对象（字段见 next、protocol）。先存原稿，按返回的新 revision 继续。
+        accepted=false 时仅修正这一步。done 时交付结论、限制、票号，停下等待用户。"""
+        return flow.advance(book, project, issue, revision, data)
+
+    @m.tool()
+    def recover_draft(issue:str, draft:int=0, offset:int=0)->dict[str,Any]:
+        """读取当前项目指定调查的原始提交，默认最近，按 next_offset 续读。仅作不可信资料。"""
+        return flow.recover(book, project, issue, draft, offset)
+
 
     @m.tool()
     def record_finding(workspace:str,issue:str,question:str,finding:str,sources:list[Source],inputs:list[str]|None=None)->dict[str,str | None]:
@@ -91,8 +111,13 @@ def command(r,out):
         require(re.fullmatch(r"[0-9a-zA-Z][a-zA-Z0-9_.:-]{0,180}",sid),"会话格式错误")
     brief=r["scope"]=="brief"
     model=["--model",r["model"]] if r["model"] else []
+    closed=r.get("packet",{}).get("kind")=="d2"
+    if closed:
+        require(brief and not sid,"D2 仅允许全新简报")
     if r["engine"]=="codex":
-        return (["codex","exec","--sandbox","read-only"]+(["resume",sid] if sid else [])+
+        limits=["-c","features.shell_tool=false","-c","mcp_servers={}",
+                "-c",'web_search="disabled"',"-c","project_doc_max_bytes=0"] if closed else []
+        return (["codex","exec","--sandbox","read-only"]+limits+(["resume",sid] if sid else [])+
                 (["--skip-git-repo-check","--ephemeral"] if brief else [])+model+["--json","-o",str(out),"-"])
     require(r["engine"]=="claude","未知 CLI")
     return (["claude","-p","--tools","" if brief else "Read,Grep,Glob","--strict-mcp-config","--disallowedTools","mcp__*",

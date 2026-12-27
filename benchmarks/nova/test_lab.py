@@ -39,7 +39,7 @@ class Lab(TestCase):
         names=["ds-report.md","ds-review.json","ds-refs.json","job.txt"]
         hashes={k:lab.digest((src/k).read_text()) for k in names}
         lab.nova.write(src/"run.json", dict(case="R07",check=False,order="D2",
-            model="gpt-6-astra",effort="medium",archive_sha256=lab.nova.RELAY_SHA,
+            model="gpt-6-astra",effort="medium",archive_sha256=lab.nova.corpus.INDEX["R07"][1],
             review_origin="cold",review_plan=True,input_sha256=hashes))
         lab.nova.write(src/"usage.json",dict(DS=dict(status="invalid-evidence",
             steps=[{}],started=1,tools=2,failed_tools=0)))
@@ -75,3 +75,38 @@ class Lab(TestCase):
             rows=json.loads(z.read("batch.json"))["runs"]
             self.assertEqual(rows["R11"]["status"],"invalid-evidence")
             self.assertEqual(rows["R12"]["status"],"ok")
+
+    def test_mosaic(self):
+        import corpus
+        for name in ["../x", "/tmp/x", "a\\b", "a/./b", "judge/file", "x:1"]:
+            self.assertFalse(corpus.valid_path(name))
+        self.invoke("batch.py", "R14", "R15", "R16", "--name", "captures", "--run")
+        self.assertEqual(len((self.root/"calls").read_text().splitlines()), 3)
+        for case in ("R14", "R15", "R16"):
+            stats = corpus.stats(case)
+            self.assertGreater(stats["log_lines"], 25000)
+            self.assertGreater(stats["source_files"], 100)
+            self.assertGreater(stats["source_lines"], stats["vendor_lines"])
+        from coverage_audit import reports
+        stats = list(
+            reports(self.root/"caseweave-exports/captures/results.zip"))
+        self.assertEqual(len(stats), 3)
+        self.assertTrue(all(r["joinable"] == r["anomaly_keys"] > 0 for r in stats))
+        self.assertTrue(all(r["cited_pairs"] == 0 for r in stats))
+        self.invoke("lab.py", "pack", "R14", "D2")
+        with zipfile.ZipFile(next((self.root/"caseweave-exports").glob("R14-*.zip"))) as z:
+            self.assertIn("testbed/vendor/LICENSE.pillow.txt", z.namelist())
+            self.assertNotIn("testbed/manifest.json", z.namelist())
+
+    def test_pair_audit(self):
+        from coverage_audit import records
+        files = {
+            "incident/w21/access": b"1 G2 aabbccdd n9/1 110ms 202 ui=grey\n",
+            "incident/w21/access.1": b"",
+            "incident/w21/trace.tsv": b"1 n9 aabbccdd 0 22000\n",
+        }
+        self.assertEqual(len(records(files, "Delta")[1]), 1)
+        files["incident/w21/trace.tsv"] *= 2
+        self.assertEqual(len(records(files, "Delta")[1]), 0)
+        files["incident/w21/trace.tsv"] = b""
+        self.assertEqual(len(records(files, "Delta")[1]), 0)

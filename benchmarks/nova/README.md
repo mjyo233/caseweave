@@ -260,3 +260,29 @@ repair 默认查找最近的同题、未启动初审且 DS 为 invalid-evidence 
 ```
 
 批次记录在 ~/caseweave-exports/delta01，results.zip 汇总各题精简包和 batch.json，后者记录运行秒数、DS 已观测量、完整总量（缺失为 null）与高级模型输入、缓存、输出、推理。批次首次失败即停，重发同名同参数命令只运行从未启动项，不会自动重试失败或中断项。任何失败项仍使批次返回非零，单独恢复不会覆写批次历史。新批次名代表全新付费运行。建议比较首次完成比例、恢复次数、人工时间和端到端耗时，并单列顺序与缓存影响。
+
+## 数据集目录与 Mosaic R14–R16
+
+在仓库根目录运行。以下命令只读数据，不需要模型、编译器或本机安装 Pillow。
+
+```bash
+.nova-venv/bin/python benchmarks/nova/corpus.py R14 R15 R16
+.nova-venv/bin/python benchmarks/nova/batch.py R14 R15 R16
+```
+
+corpus.py 不带参数会核验所有登记的新题。输出含文件数、源码总行数、依赖源码行数、.log 行数和单题清单摘要。源码含 .py、.c、.h、.cpp、.rs，vendor_lines 是其中 vendor 目录的子集。.log 不包含其他扩展名的采集文件。R7 仍走历史路径。
+
+Mosaic 采用自建跨语言图像服务和真实 Pillow 13.0.0 的 97 个 Python 模块。源码是已安装发行版的原样快照，详情见 [Pillow](https://github.com/python-pillow/Pillow)。单题内附 vendor/LICENSE.pillow.txt 及 vendor/NOTICE.txt。Pillow 原生扩展仅出题时使用。题中故障是业务接入层的合成情景，不是对上游缺陷的认定。时间是逻辑顺序，不能推断真实性能。三题共用应用，必须每题独立会话，按同一案例家族报告。生成器和干预结果单独保管。
+
+单题试跑可将下方的三个题号缩减为一个，并使用新的批次名。正式运行至多每题启动一个 DSH 和一个 Codex。沿用 D2 原协议。
+
+```bash
+.nova-venv/bin/python benchmarks/nova/batch.py R14 R15 R16 --name mosaic01 --run --open
+.nova-venv/bin/python benchmarks/nova/coverage_audit.py ~/caseweave-exports/mosaic01/results.zip
+```
+
+coverage_audit.py 接受一个或多个成功的单题 D2 zip、批次 results.zip。批次缺少答卷的项单列，单独恢复的结果需另传入。每条输出单独保留，不混算恢复成本。只对 Delta 和 Mosaic 有关联规则。先校验材料摘要和原始选段，再按 D2 所选原文行计算。Delta 在 w21 以节点、token、trace 后缀配对入口灰格和分段记录，Mosaic 在 b17 以 port、job 配对复核异常和采集记录。两侧同键均须唯一。anomaly_keys 为异常键数，joinable 为现场可配对数，cited_pairs 为交接引用中完整保留的可配对数。fraction 无分母返回 null。它不计自然语言推断、汇总计数或单边样本的价值，不作为正确率。
+
+### 登记新题
+
+corpus.PACKS 绑定家族名、固定 zip 的 SHA256、存储方式和题号。paths 按题号/路径存放，objects 按 objects/文件摘要去重。manifest.json 映射题号至相对文件名和 SHA256，提取时只写入目标题目。每题必须有 ISSUE.md。压缩包仅包含可分发的 UTF-8 文本、源码及许可证。生成器、答案、补丁、编译产物、模型历史和任何敏感材料不得混入。先手工审核内容，路径校验无法识别正文中的答案。给同一题换数据时更新摘要，历史运行与新材料不能直接混用。

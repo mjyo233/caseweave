@@ -16,6 +16,7 @@ import zipfile
 from pathlib import Path
 
 import windows
+import corpus
 import review
 
 HERE = Path(__file__).resolve().parent
@@ -59,20 +60,13 @@ ARCHIVE = HERE / "nova.zip"
 DIGEST = "06e9335179c65c1b02a32eb666a731a444148dc7990836182ace2dafa4dfac8e"
 
 
-RELAY = HERE / "Relay10-blind.zip"
-RELAY_SHA = "46f0aa07a2361a08e3ad1aa9d34ace9d7b7d45353cc8ff1efb12a6fe48f9aad2"
-DELTA = HERE / "Delta-blind.zip"
-DELTA_SHA = "2d12d760b636c5b9ec36d9c481dd691a731d426ff169f7ee9a3d7d4effcc7030"
-DELTA_CASES = ("R11", "R12", "R13")
-CASES = ("R7", *(f"R{i:02}" for i in range(1, 11)), *DELTA_CASES)
+CASES = ("R7", *corpus.INDEX)
 CASE = "R7"  # One immutable selection per CLI process. R07 is distinct.
 RELAY_TASK = "按题面取证，允许无法唯一定位。用中文，报告正文限 700 字。题面要求的等级写入正文或指定等级字段，严格按下方 JSON 格式，不添加其他字段。"
 
 
 def archive_sha():
-    if CASE in DELTA_CASES:
-        return DELTA_SHA
-    return DIGEST if CASE == "R7" else RELAY_SHA
+    return DIGEST if CASE == "R7" else corpus.INDEX[CASE][1]
 
 
 def matches(meta):
@@ -93,19 +87,7 @@ def write(path, data):
 
 
 def relay_fixture(home, with_review):
-    from io import BytesIO
-
-    raw = (DELTA if CASE in DELTA_CASES else RELAY).read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == archive_sha(), "盲测包摘要不符")
-    with zipfile.ZipFile(BytesIO(raw)) as z:
-        manifest = json.loads(z.read("manifest.json"))[CASE]
-        require("ISSUE.md" in manifest, "缺少题面")
-        for name, digest in manifest.items():
-            data = z.read(f"{CASE}/{name}")
-            require(hashlib.sha256(data).hexdigest() == digest, "材料摘要不符")
-            dest = home / "testbed" / name
-            dest.parent.mkdir(exist_ok=True, parents=True)
-            dest.write_bytes(data)
+    manifest = corpus.stage(CASE, home / "testbed")
     job = """独立调查 ISSUE.md。仅用内置文件工具读取当前工程，不联网、不执行源码、不访问外部目录或凭据。
 保留所有原始材料。覆盖故障、对照、配置与源码。题面的报告要求适用于正文，另按以下文件协议交接。
 只写 ds-report.md 和 ds-refs.json。报告目标 5000 字符，超过 6000 警告，硬上限 8000（含标点空白）。
@@ -1654,9 +1636,9 @@ def main():
     global CASE
     os.umask(0o077)
     parser = argparse.ArgumentParser(
-        description="Nova R7 / Relay10 / Delta · Windows DSH + WSL Codex"
+        description="Nova R7 / registered datasets · Windows DSH + WSL Codex"
     )
-    parser.add_argument("--case", choices=CASES, default="R7", help="默认 Nova R7，Relay10 R01–R10，Delta R11–R13")
+    parser.add_argument("--case", choices=CASES, default="R7", help="默认 Nova R7；用 corpus.py 查看已登记题目")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-case", action="store_true", help="离线验证单题并试解包，无需客户端")
     mode.add_argument(

@@ -110,6 +110,8 @@ elif what=="powershell.exe":
             sys.exit()
         (path/'ds-report.md').write_text("DO_NOT_LEAK_123")
         refs=[dict(file='ISSUE.md',start=1,end=1,anchor="Nova")]
+        if (path/"native/format.h").exists():
+            refs=[dict(file="native/format.h",start=1,end=1,anchor="pragma")]
         if (path/"svc/config.py").exists():
             refs=[dict(file="svc/config.py",start=1,end=1,anchor="def effective")]
         if (path/"routing.py").exists():
@@ -138,9 +140,9 @@ elif what=="codex":
     prompt=sys.stdin.read()
     log=home/'calls'
     index=len(log.read_text().splitlines()) if log.exists() else 0
-    arm=os.environ['EXPECTED_ORDER'][0 if prompt.startswith("工单") else index]
+    arm=os.environ['EXPECTED_ORDER'][0 if prompt.startswith(("工单","现场工单")) else index]
     assert ('DO_NOT_LEAK_123' in prompt)==(arm=='A')
-    if prompt.startswith(('# R','工单')):
+    if prompt.startswith(('# R','工单','现场工单')):
         assert '正常组为何不挂' not in prompt
     else:
         assert ('独立判断' in prompt)==(arm=='B' or 'strong_inference' in prompt)
@@ -189,20 +191,24 @@ class Nova(unittest.TestCase):
                 self.assertEqual(set(files), {
                     p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
                 })
-                if case in runner.DELTA_CASES:
+                if runner.corpus.INDEX[case][0] == "Delta":
                     self.assertIn("incident/w21/trace.tsv", files)
+                    self.assertNotIn(case, (root / "ISSUE.md").read_text())
+                elif runner.corpus.INDEX[case][0] == "Mosaic":
+                    self.assertIn("vendor/PIL/Image.py", files)
+                    self.assertIn("vendor/LICENSE.pillow.txt", files)
                     self.assertNotIn(case, (root / "ISSUE.md").read_text())
                 else:
                     self.assertEqual((root / "ISSUE.md").read_text().splitlines()[0], "# " + case)
                 self.assertNotIn("manifest.json", files)
                 self.assertIn("ds-review.json", (dest / "job.txt").read_text())
-                self.assertFalse(runner.matches(dict(archive_sha256=runner.RELAY_SHA)))
-        with patch.object(runner, "RELAY_SHA", "bad"):
+                self.assertFalse(runner.matches(dict(archive_sha256=runner.corpus.INDEX["R01"][1])))
+        with patch.dict(runner.corpus.INDEX, {"R01": ("Relay10", "bad", "paths", ("R01",))}):
             with patch.object(runner, "CASE", "R01"):
                 with self.assertRaises(ValueError):
                     runner.fixture(self.root)
         self.replay("--case", "R07", "--check-case")
-        self.replay("--case", "R14", "--check-case", ok=False)
+        self.replay("--case", "R99", "--check-case", ok=False)
         self.replay("--case", "R01", "--run", ok=False)
         self.assertFalse((self.root / "calls").exists())
 
@@ -218,7 +224,7 @@ class Nova(unittest.TestCase):
             dst = next(self.root.rglob(arm + ".prompt.txt")).parent
             meta = json.loads((dst / "run.json").read_text())
             self.assertEqual(meta["case"], "R01")
-            self.assertEqual(meta["archive_sha256"], runner.RELAY_SHA)
+            self.assertEqual(meta["archive_sha256"], runner.corpus.INDEX["R01"][1])
             return dst
 
         d2 = run("D2")

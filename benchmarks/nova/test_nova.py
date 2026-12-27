@@ -110,6 +110,8 @@ elif what=="powershell.exe":
             sys.exit()
         (path/'ds-report.md').write_text("DO_NOT_LEAK_123")
         refs=[dict(file='ISSUE.md',start=1,end=1,anchor="Nova")]
+        if (path/"svc/config.py").exists():
+            refs=[dict(file="svc/config.py",start=1,end=1,anchor="def effective")]
         if (path/"routing.py").exists():
             assert not list(path.rglob("*.zip")) and not (path/"judge").exists()
             refs=[dict(file="routing.py",start=1,end=1,anchor="def resolve")]*24
@@ -133,9 +135,9 @@ elif what=="codex":
     prompt=sys.stdin.read()
     log=home/'calls'
     index=len(log.read_text().splitlines()) if log.exists() else 0
-    arm=os.environ['EXPECTED_ORDER'][index]
+    arm=os.environ['EXPECTED_ORDER'][0 if prompt.startswith("工单") else index]
     assert ('DO_NOT_LEAK_123' in prompt)==(arm=='A')
-    if prompt.startswith('# R'):
+    if prompt.startswith(('# R','工单')):
         assert '正常组为何不挂' not in prompt
     else:
         assert ('独立判断' in prompt)==(arm=='B' or 'strong_inference' in prompt)
@@ -184,7 +186,11 @@ class Nova(unittest.TestCase):
                 self.assertEqual(set(files), {
                     p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
                 })
-                self.assertEqual((root / "ISSUE.md").read_text().splitlines()[0], "# " + case)
+                if case in runner.DELTA_CASES:
+                    self.assertIn("incident/w21/trace.tsv", files)
+                    self.assertNotIn(case, (root / "ISSUE.md").read_text())
+                else:
+                    self.assertEqual((root / "ISSUE.md").read_text().splitlines()[0], "# " + case)
                 self.assertNotIn("manifest.json", files)
                 self.assertIn("ds-review.json", (dest / "job.txt").read_text())
                 self.assertFalse(runner.matches(dict(archive_sha256=runner.RELAY_SHA)))
@@ -193,7 +199,7 @@ class Nova(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     runner.fixture(self.root)
         self.replay("--case", "R07", "--check-case")
-        self.replay("--case", "R11", "--check-case", ok=False)
+        self.replay("--case", "R14", "--check-case", ok=False)
         self.replay("--case", "R01", "--run", ok=False)
         self.assertFalse((self.root / "calls").exists())
 

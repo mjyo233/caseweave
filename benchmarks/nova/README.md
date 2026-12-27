@@ -238,3 +238,25 @@ python3 benchmarks/nova --diagnose "$LOG"
 - Codex 读取 turn.completed.usage，通常总量为输入加输出。缓存命中和推理分别为子项，不重复计入。缺失或不完整的指标显示 NA、空格或 null，和实际零值分开。该实验不估算美元费用。
 - 调用失败、中途退出、事件丢失或超时时，结果可能不完整，仍可能已经计费。脚本停止，检查终端打印的目录和服务端账单后再决定是否重跑。成功后清理 Windows 临时副本。超时时检查 Windows 子进程是否仍在运行。
 - 离线测试使用 `python3 benchmarks/nova/test_nova.py -v`，模拟 PowerShell 和模型 CLI，另用真实 MCP 客户端检查检索边界。不会发起付费任务。
+
+## 测试数据与批处理（仅 experiment/e）
+
+Delta 的 R11、R12、R13 是相关的配对样本。每题有两班次、两节点、轮转的入口日志、分段采样、配置与发布记录。只给客户端单题材料，禁止跨题共享会话。属于合成摘录，不能当作三个独立的生产事故。评审时检查是否对齐了同一请求、是否量化了影响、是否区分观测与推断，比较不同观测下结论是否合理变化。不要将同一案例家族的命中数当作独立泛化率。
+
+在仓库根目录使用已有 WSL 虚拟环境。以下命令不调用模型。
+
+```bash
+.nova-venv/bin/python benchmarks/nova/lab.py repair R07 --open
+.nova-venv/bin/python benchmarks/nova/lab.py pack R01 D3 --open
+.nova-venv/bin/python benchmarks/nova/batch.py R11 R12 R13
+```
+
+repair 默认查找最近的同题、未启动初审且 DS 为 invalid-evidence 的 D2 冷启动目录。可用 --source DIR 指定。先校验冻结的交接材料与题包，只允许在原范围附近最多三行扩展至文件内唯一字面锚点，或在原范围内按唯一整行恢复空白。没有猜测数字、模糊替换、删引用或重排。新目录包含 repair.json，原始失败保留。修复后离线重建 D2 输入，打印单独调用一次 Codex 的命令，核对变更后再执行。修复过的样本要单列，不能算首次成功。修复不成时导出诊断包。pack 默认选择最近成功记录，可加 --compact 省略原始题包。--open 通过 /mnt/c/Windows/explorer.exe 打开导出目录。上传前检查路径与模型输出。
+
+正式批量运行需明确指定批次名和 --run。以下命令会按顺序发起最多三次 DSH 调查和三次 Codex D2 初审，不执行其他组，不设美元上限。
+
+```bash
+.nova-venv/bin/python benchmarks/nova/batch.py R11 R12 R13 --name delta01 --run --open
+```
+
+批次记录在 ~/caseweave-exports/delta01，results.zip 汇总各题精简包和 batch.json，后者记录运行秒数、DS 已观测量、完整总量（缺失为 null）与高级模型输入、缓存、输出、推理。批次首次失败即停，重发同名同参数命令只运行从未启动项，不会自动重试失败或中断项。任何失败项仍使批次返回非零，单独恢复不会覆写批次历史。新批次名代表全新付费运行。建议比较首次完成比例、恢复次数、人工时间和端到端耗时，并单列顺序与缓存影响。

@@ -61,12 +61,17 @@ DIGEST = "06e9335179c65c1b02a32eb666a731a444148dc7990836182ace2dafa4dfac8e"
 
 RELAY = HERE / "Relay10-blind.zip"
 RELAY_SHA = "46f0aa07a2361a08e3ad1aa9d34ace9d7b7d45353cc8ff1efb12a6fe48f9aad2"
-CASES = ("R7", *(f"R{i:02}" for i in range(1, 11)))
+DELTA = HERE / "Delta-blind.zip"
+DELTA_SHA = "2d12d760b636c5b9ec36d9c481dd691a731d426ff169f7ee9a3d7d4effcc7030"
+DELTA_CASES = ("R11", "R12", "R13")
+CASES = ("R7", *(f"R{i:02}" for i in range(1, 11)), *DELTA_CASES)
 CASE = "R7"  # One immutable selection per CLI process. R07 is distinct.
 RELAY_TASK = "按题面取证，允许无法唯一定位。用中文，报告正文限 700 字。题面要求的等级写入正文或指定等级字段，严格按下方 JSON 格式，不添加其他字段。"
 
 
 def archive_sha():
+    if CASE in DELTA_CASES:
+        return DELTA_SHA
     return DIGEST if CASE == "R7" else RELAY_SHA
 
 
@@ -76,7 +81,7 @@ def matches(meta):
 
 
 def identity():
-    return DIGEST if CASE == "R7" else f"{RELAY_SHA}/{CASE}"
+    return DIGEST if CASE == "R7" else f"{archive_sha()}/{CASE}"
 
 
 def review_task():
@@ -90,8 +95,8 @@ def write(path, data):
 def relay_fixture(home, with_review):
     from io import BytesIO
 
-    raw = RELAY.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == RELAY_SHA, "Relay10 盲测包摘要不符")
+    raw = (DELTA if CASE in DELTA_CASES else RELAY).read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == archive_sha(), "盲测包摘要不符")
     with zipfile.ZipFile(BytesIO(raw)) as z:
         manifest = json.loads(z.read("manifest.json"))[CASE]
         require("ISSUE.md" in manifest, "缺少题面")
@@ -1244,6 +1249,7 @@ def restore_e4(source, out, model, version, budget):
             archive_sha256=archive_sha(),
             case=CASE,
             from_ds=str(source),
+            **({"repair": meta["repair"]} if meta.get("repair") else {}),
             source_order=meta["order"],
             input_sha256={},
             budget=vars(budget),
@@ -1610,6 +1616,7 @@ def restore(
             "order": order,
             "archive_sha256": archive_sha(),
             "case": CASE,
+            **({"repair": meta["repair"]} if meta.get("repair") else {}),
             "from_ds": str(source),
             "review_plan": "ds-review.json" in names,
             "review_origin": "cold" if cold_d2 else ("reused-supplement" if reused else "source"),
@@ -1645,9 +1652,9 @@ def main():
     global CASE
     os.umask(0o077)
     parser = argparse.ArgumentParser(
-        description="Nova R7 / Relay10 · Windows DSH + WSL Codex"
+        description="Nova R7 / Relay10 / Delta · Windows DSH + WSL Codex"
     )
-    parser.add_argument("--case", choices=CASES, default="R7", help="默认 Nova R7，Relay10 为 R01–R10")
+    parser.add_argument("--case", choices=CASES, default="R7", help="默认 Nova R7，Relay10 R01–R10，Delta R11–R13")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check-case", action="store_true", help="离线验证单题并试解包，无需客户端")
     mode.add_argument(
@@ -1712,7 +1719,7 @@ def main():
             print(CASE, len(files), "files OK", archive_sha())
         return
     if CASE != "R7" and args.run and not args.order:
-        parser.error("Relay10 请显式选择 --order，首次建议 D2")
+        parser.error("新题请显式选择 --order，首次建议 D2")
     limits = (args.ds_tool_limit, args.ds_token_limit, args.delta_chars)
     if any(v is not None and v <= 0 for v in limits):
         parser.error("预算必须为正")

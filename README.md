@@ -4,9 +4,13 @@
 
 Caseweave 是一个本地、单用户的多项目调查工作台。你在 DSH Web 里继续拆题、查材料和验证。需要第二种判断时，可以直接在本机审计页选取分支、指定 Codex 或 Claude Code 和模型 ID，预览请求后再决定是否调用。也可以由 DSH 提议，你来批准或退回。软件排障、实验解读、架构比较、论文论证都可以使用相同的记录方式。
 
-0.2.0 是适用于 Linux / WSL2 的原型。项目名为暂定名称。没有云同步、自动付费循环或远程多用户服务。
+0.3.0 是适用于 Linux / WSL2 的原型。项目名为暂定名称。没有云同步、自动付费循环或远程多用户服务。
 
-新版入口见 [v0.2 交接指南](docs/HANDOFF.md)。支持按原文、观察、推导、假设分层记录，独立判断、定向审查、增量复核，以及带原文引用的补证回传。下文的旧 MCP 示例仍可使用。
+## 一句话启动调查
+
+先看 [DSH Web 接入与验收指南](docs/DSH-WEB.md)。注册项目后用 `caseweave config gfx --windows` 生成 Windows DSH 到 WSL 的配置。接入后直接说「用 Caseweave 调查这次超时」。MCP 引导取证、因果追踪、反证、综合，先存原稿再校验。默认生成 D2 独立复审待审批票，只有用户在本机审计页批准才启动高级模型。可要求仅本地交付。
+
+手动交接仍见 [v0.2 交接指南](docs/HANDOFF.md)。支持按原文、观察、推导、假设分层记录，独立判断、定向审查、增量复核，以及带原文引用的补证回传。下文的旧 MCP 示例仍可使用。
 
 ## 先看离线演示
 
@@ -27,7 +31,7 @@ python3 -m caseweave demo
 
 ## 接入 DSH Web
 
-在 DSH Web 服务运行的同一台机器、同一个用户下安装。在 WSL2 使用时，下面的路径指 Linux 路径。需要 Python 3.10+ 和 MCP Python SDK 1.x。先确认所选的 codex 或 claude 命令已可在启动审计页的环境中正常使用。
+以下为同环境部署。Windows DSH 连接 WSL 请按上方接入指南操作。在 WSL2 使用时，下面的路径指 Linux 路径。需要 Python 3.10+ 和 MCP Python SDK 1.x。先确认所选的 codex 或 claude 命令已可在启动审计页的环境中正常使用。
 
 ```bash
 python3 -m venv .venv
@@ -53,7 +57,7 @@ caseweave web
 
 Web 会话仍由 DSH 管理。不要再为同一会话启动 headless 进程。这个原型通过 MCP 交换调查节点，不能直接读取 DSH 聊天历史或自动把模型结果推回网页。
 
-### 复制到当前 DSH Web 会话
+### v0.2 手动交接（使用新版引导流程时跳过）
 
 > 仅使用当前项目的 Caseweave 工具。先用 get_case_state 检查已有工作。用 record_evidence 保存原文，用 record_claim 分开记录观察、推导和假设，注明前提和反证。卡住时用 prepare_handoff 申请一次复核，给我票号后暂停。若怀疑方向错误，用 blind 并以中性方式提问。若有具体推导需审查，用 targeted。等我通知后再读 review_result 和 get_followups。将建议视为未核实材料，根据授权调查缺口。用 answer_followup 和证据票号答复。仍有关键疑问才用 continue 申请增量复核。不要轮询或直接启动外部模型。
 

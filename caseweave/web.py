@@ -61,6 +61,10 @@ def handler(book,token,demo):
                             reply="[离线演示] 这是模拟答复。请对照输入检查最关键的假设，并追加验证记录。"
                             if book.detail(key)["packet"]:
                                 reply=json.dumps(dict(answer=reply,followups=[dict(task="核对对象标识",reason="避免错误关联",stop="找到共同标识或确认缺失")]),ensure_ascii=False)
+                            packet=book.detail(key)["packet"]
+                            if packet.get("kind")=="d2":
+                                reply=json.dumps(dict(json.loads(reply),verdicts=[
+                                    dict(status="unknown",refs=[]) for _ in range(packet["pivot_count"])]),ensure_ascii=False)
                             book.finish(key,reply,"demo-"+key if req.get("scope")=="workspace" else "","模拟调用，未使用 API")
                         else:
                             threading.Thread(target=execute,args=(book,key),daemon=True).start()

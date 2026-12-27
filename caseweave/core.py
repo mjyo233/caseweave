@@ -1,5 +1,5 @@
 """Local single-user ledger. Amounts are integer US cents."""
-from . import handoff
+from . import attempts, handoff
 import json
 import os
 import re
@@ -71,6 +71,7 @@ class Book(handoff.Investigation):
         self.db = self.home/"cases.sqlite3"
         with self.tx() as c:
             handoff.install(c)
+            attempts.install(c)
             c.execute("CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL)")
             c.execute("""CREATE TABLE IF NOT EXISTS requests (
                 id TEXT PRIMARY KEY, project TEXT, issue TEXT, question TEXT, evidence TEXT,
@@ -183,15 +184,23 @@ class Book(handoff.Investigation):
         month=now()[:7]
         paid,held=c.execute("""SELECT COALESCE(SUM(actual),0),
             COALESCE(SUM(CASE WHEN actual IS NULL THEN reserve ELSE 0 END),0)
-            FROM requests WHERE month=?""",(month,)).fetchone()
+            FROM (SELECT actual,reserve FROM requests r WHERE month=?
+                  AND NOT EXISTS (SELECT 1 FROM review_attempts a WHERE a.ticket=r.id)
+                  UNION ALL SELECT actual,reserve FROM review_attempts WHERE month=?)""",
+                  (month,month)).fetchone()
         return dict(month=month,paid=paid,held=held,remaining=self.limit-paid-held,limit=self.limit)
 
-    def decide(self,key,action,amount=0,note="",scope="brief",model="",*,guard=None):
+    def decide(self,key,action,amount=0,note="",scope="brief",model="",*,guard=None,retry=None,settle_number=None):
         require(type(amount) is int and 0<=amount<=100000000 and isinstance(note,str) and len(note)<=2000,"金额或备注无效")
         with self.tx() as c:
             r=self.get(c,key)
             if action in ("codex","claude"):
-                require(r["status"]=="pending","已处理，拒绝重复执行")
+                d2 = handoff.metadata(c,key).get("kind") == "d2"
+                if retry is not None:
+                    require(d2 and guard is not None and not r["parent"] and r["status"]=="failed",
+                            "审批已失效，拒绝重复执行")
+                else:
+                    require(r["status"]=="pending","已处理，拒绝重复执行")
                 if guard is not None:
                     guard(c, r)  # Revalidate the exact DSH preview inside this write lock.
                 require(scope in ("brief","workspace"),"未知范围")
@@ -203,13 +212,23 @@ class Book(handoff.Investigation):
                 if r["parent"]:
                     prev=self.get(c,r["parent"])
                     require(prev["engine"]==action and scope==prev["scope"]=="workspace","只能按原 CLI 续接工作区会话")
-                c.execute("UPDATE requests SET status='running', engine=?,month=?,reserve=?,scope=?,model=? WHERE id=?",(action,budget["month"],amount,scope,model,key))
+                number = None
+                if d2:
+                    number = attempts.approve(c,r,action,model,budget["month"],amount,now(),retry)
+                    note = f"D2 #{number} · " + note
+                c.execute("UPDATE requests SET status='running', engine=?,month=?,reserve=?,scope=?,model=?,actual=NULL,usage='',reply='' WHERE id=?",(action,budget["month"],amount,scope,model,key))
                 self.event(c,key,"本机用户","批准 · "+action,f"{model or '默认模型'} · {scope} · 预留 USD {amount/100:.2f}  "+note)
+                return number
             elif action=="reject":
                 require(r["status"]=="pending" and note.strip(),"退回时请写明缺口")
                 c.execute("UPDATE requests SET status='rejected',reply=? WHERE id=?",(note,key))
                 self.event(c,key,"本机用户","退回",note)
             elif action=="settle":
+                if attempts.history(c,key):
+                    n = attempts.settle(c,key,settle_number,amount)
+                    self.event(c,key,"本机用户","账单登记",f"D2 #{n} · USD {amount/100:.2f}  "+note)
+                    return
+                require(settle_number is None, "调用编号不存在")
                 require(r["engine"] in ("codex","claude") and r["status"] in ("done","failed") and r["actual"] is None,"不可重复结算")
                 c.execute("UPDATE requests SET actual=? WHERE id=?",(amount,key))
                 self.event(c,key,"本机用户","账单登记",f"USD {amount/100:.2f}  "+note)
@@ -219,10 +238,11 @@ class Book(handoff.Investigation):
             else:
                 raise ValueError("未知操作")
 
-    def finish(self,key,text,session="",usage="",error=False):
+    def finish(self,key,text,session="",usage="",error=False,*,attempt=1,category=None):
         with self.tx() as c:
             r=self.get(c,key)
             require(r["status"]=="running","当前未在执行")
+            attempts.finish(c,key,attempt,now(),category,usage,error)
             c.execute("UPDATE requests SET status=?,reply=?,session=?,usage=? WHERE id=?",
                       ("failed" if error else "done",text,session,usage,key))
             if not error and not handoff.parse_review(c,key,text):
@@ -241,6 +261,7 @@ class Book(handoff.Investigation):
         with self.tx() as c:
             r=self.get(c,key)
             r["packet"]=handoff.metadata(c,key)
+            r["attempts"]=attempts.history(c,key)
             r["followups"]=handoff.tasks(c,key)
             r["root"]=c.execute("SELECT root FROM projects WHERE name=?",(r["project"],)).fetchone()[0]
             r["events"]=[dict(e) for e in c.execute("SELECT * FROM events WHERE id=? ORDER BY n",(key,))]

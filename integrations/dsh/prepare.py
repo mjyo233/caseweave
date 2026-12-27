@@ -101,7 +101,7 @@ def prepare(args):
     # Save only executable search directories, never a shell script, credentials or full environment.
     paths = [p for p in os.get_exec_path() if os.path.isabs(p) and (not workspace or not Path(p).resolve().is_relative_to(workspace))]
     config = dict(project=project, root=str(workspace) if workspace else None, home=str(home), pin=pin,
-                  multi=args.all_projects, windows=args.windows, output=str(out),
+                  multi=args.all_projects, recovery=True, windows=args.windows, output=str(out),
                   path=os.pathsep.join(paths), limit=book.limit, reserve=args.usd,
                   models={"codex": args.codex_model, "claude": args.claude_model})
     profile = home / ("host-" + secrets.token_hex(8) + ".json")

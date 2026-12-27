@@ -49,6 +49,7 @@ def main():
     sub.add_parser("backfill-d2", help="离线补建 D2，不调用模型").add_argument("investigation")
     x=sub.add_parser("recover")
     x.add_argument("ticket")
+    x.add_argument("--attempt",type=int,default=1,help="确认已停止的调用编号")
     x.add_argument("--confirmed-stopped",action="store_true",required=True)
     a=ap.parse_args()
     if a.cmd in ("web","demo"):
@@ -92,7 +93,7 @@ def main():
         except (ValueError, KeyError, TypeError) as exc:
             ap.error(str(exc))
     elif a.cmd=="recover":
-        book.finish(a.ticket,"人工确认执行已中断，需对账。",error=True)
+        book.finish(a.ticket,"人工确认执行已中断，需对账。",error=True,attempt=a.attempt,category="interrupted")
     else:
         from .agents import serve_mcp
         serve_mcp(book,valid(a.project))

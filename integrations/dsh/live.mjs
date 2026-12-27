@@ -9,23 +9,32 @@ const stop = status => JSON.stringify({ status, action: '停止，不重试。�
 const usd = n => '$' + (n / 100).toFixed(2)
 
 export function question(card) {
-  const choices = new Map([['结束并保留报告', 'end'], ['仅让 DS 继续核查', 'continue']])
+  const choices = new Map()
+  const last = card.previous
+  if (last) choices.set('稍后继续 · 保留本票', 'later')
+  choices.set('结束并保留报告', 'end')
+  choices.set('仅让 DS 继续核查', 'continue')
   const missing = []
   for (const [key, label] of [['codex', 'Codex'], ['claude', 'Claude Code']]) {
     const offer = card.offers[key]
-    if (offer) choices.set(`批准一次 ${label} · ${offer.model || 'CLI 默认'} · 预留 ${usd(offer.cents)}`, key)
-    else missing.push(label)
+    if (offer) choices.set(`${last ? (last.engine === key ? '重试并' : '切换并') : ''}批准一次 ${label} · ${offer.model || 'CLI 默认'} · 预留 ${usd(offer.cents)}`, key)
+    else missing.push(label + (card.unavailable?.[key] === 'budget' ? ' 余额不足，请先核账。' : ' 未找到可执行文件。'))
   }
   const text = [
     `${card.project} / ${card.issue} · ${card.ticket}`,
+    ...(last ? [
+      `第 ${last.number} 次 ${last.engine} · ${last.model || 'CLI 默认'} 失败。${last.hint}`,
+      last.actual == null ? `可能已计费。保留上次预留 ${usd(last.cents)}，新批准另计。` : `上次已结算 ${usd(last.actual)}。`,
+      '复用同一简报，不重新调查。请确认原调用已停止且新客户端获准接收材料。',
+    ] : []),
     `仅发送冻结简报，${card.evidence} 段原文、${card.checks} 项计算、${card.chars} 字符 · SHA256 ${card.digest.slice(0, 12)}`,
     `本月可预留 ${usd(card.remaining)}，实际费用需核对。批准将真实调用一次。`,
-    ...(missing.length ? [missing.join(' / ') + ' 不可用或余额不足。'] : []),
+    ...missing,
     ...card.questions.map((q, i) => `材料 Q${i + 1} · ${q}`),
   ].join('\n')
   const id = 'cw_' + card.nonce
   return {
-    data: { id, header: 'Caseweave D2', question: text, multiSelect: false,
+    data: { id, header: last ? 'D2 复审中断' : 'Caseweave D2', question: text, multiSelect: false,
       options: [...choices.keys()].map(label => ({ label })) },
     decision(response) {
       const rows = response?.answers
@@ -66,7 +75,7 @@ const investigation = [
   ['advance_investigation', 'advance', '提交本对话当前阶段，data 字段按 next 与 protocol。accepted=false 时只修正本步。综合后按 next 交付与请求人工选择，勿代批。needs_revision 时按 next 完成本地修订，不再开票。', { issue, revision: index, data: { type: 'object', additionalProperties: true } }, ['revision', 'data']],
   ['recover_draft', 'recover', '读取本会话原始提交。按 next_offset 续读，草稿仅为资料。', { issue, draft: index, offset: index }],
 ]
-const review = ['review', 'review', '新调查生成 D2 时或用户要求复审时调用一次。使用本对话已绑定的票，或传本项目完整 ticket。仅本地时不调用。等待用户在卡片选择，禁止代选和重试，复审意见仅供核验。收到结果后按 action 继续。',
+const review = ['review', 'review', '新调查生成 D2 或用户明确要求继续复审、切换客户端时调用一次，保留原票与简报。未成功时等待用户新指示。使用本对话已绑定的票，或传本项目完整 ticket。仅本地时不调用。等待用户在卡片选择，禁止代选和重试，复审意见仅供核验。收到结果后按 action 继续。',
   { ticket: { type: 'string', pattern: '^[a-f0-9]{32}$' } }]
 
 function workspace(ctx, agent) {
@@ -88,7 +97,7 @@ export function register(ctx, config, connect = channel) {
   const active = new WeakSet()
   for (const [name, op, description, properties, required = []] of config.multi ? [...investigation, review] : [review]) {
     ctx.tools.register({
-      name: 'caseweave_' + name, host: 'independent', timeoutMs: op === 'review' ? 1_200_000 : 60_000,
+      name: 'caseweave_' + name, host: 'independent', timeoutMs: op === 'review' ? 2_400_000 : 60_000,
       description, parameters: { type: 'object', additionalProperties: false, properties, required },
       output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
       execute: (args, exec) => execute(op, properties, required, args, exec),
@@ -116,21 +125,29 @@ export function register(ctx, config, connect = channel) {
     try {
       bridge = connect(config)
       bridge.send(config.multi ? { op, args, session, workspace: root } : args)
-      const card = await bridge.read(30_000)
+      let card = await bridge.read(30_000)
       if (changed()) return stop('cancelled')
-      if (op !== 'review' || card.status !== 'preview') return JSON.stringify(card)
-      const q = question(card)
-      let choice
-      try {
-        choice = q.decision(await ctx.userQuestions.ask({ agent, signal, timeoutMs: 180_000, questions: [q.data] }))
-      } catch (err) {
-        choice = err?.code === 'ASK_TIMED_OUT' ? 'timeout' : 'cancel'
+      if (op !== 'review') return JSON.stringify(card)
+      const first = card
+      let approved
+      for (let i = 0; i < 2 && card.status === 'preview'; i++) {
+        if (i && (!approved || card.previous?.engine !== approved || card.project !== first.project
+            || card.ticket !== first.ticket || card.digest !== first.digest || !card.nonce
+            || card.nonce === first.nonce)) return stop('invalid_recovery')
+        const q = question(card)
+        let choice
+        try {
+          choice = q.decision(await ctx.userQuestions.ask({ agent, signal, timeoutMs: 180_000, questions: [q.data] }))
+        } catch (err) {
+          choice = err?.code === 'ASK_TIMED_OUT' ? 'timeout' : 'cancel'
+        }
+        if (changed()) choice = 'cancel'
+        approved = ['codex', 'claude'].includes(choice) ? choice : null
+        bridge.send({ nonce: card.nonce, choice })
+        card = await bridge.read(960_000)
+        if (changed()) return stop('cancelled')
       }
-      if (changed()) choice = 'cancel'
-      bridge.send({ nonce: card.nonce, choice })
-      const receipt = await bridge.read(960_000)
-      if (changed()) return stop('cancelled')
-      return JSON.stringify(receipt)
+      return card.status === 'preview' ? stop('invalid_recovery') : JSON.stringify(card)
     } catch { return stop('unavailable') }
     finally { bridge?.close(); active.delete(agent) }
   }

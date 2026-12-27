@@ -55,7 +55,8 @@ def handler(book,token,demo):
                 elif action=="draft":
                     key=book.manual(req["project"],req["issue"],req["question"],req["mode"],req["inputs"],req.get("parent",""))
                 elif action!="detail":
-                    book.decide(key,action,req.get("amount",0),req.get("note",""),req.get("scope","brief"),req.get("model",""))
+                    book.decide(key,action,req.get("amount",0),req.get("note",""),req.get("scope","brief"),req.get("model",""),
+                                settle_number=req.get("attempt"))
                     if action in ("codex","claude"):
                         if demo:
                             reply="[离线演示] 这是模拟答复。请对照输入检查最关键的假设，并追加验证记录。"

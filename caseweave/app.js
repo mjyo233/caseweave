@@ -99,15 +99,26 @@ function content(r){
  r.events.filter(e=>e.action.startsWith('验证')||e.action==='人工复核').map(e=>'<h3>'+esc(e.action)+'</h3>'+block(e.body)).join('')+
  (!ids.length&&!r.evidence&&!r.reply?'<p>此次只提交问题，打开「请求全文」查看。</p>':'');
 }
+function calls(rows){
+ if(!rows.length)return '';
+ return '<div class="panel"><b>D2 调用记录</b> · 失败也可能计费，核账后逐次登记。'+rows.map(a=>
+   '<h3>#'+a.number+' · '+esc(a.engine)+' · '+esc(a.model||'默认模型')+' '+tag(a.status)+' '+esc(a.category)+'</h3>'+
+   esc(a.month)+' · 预留 '+usd(a.reserve)+' · '+(a.actual==null?'未结算':'实付 '+usd(a.actual))+
+   '<details><summary>审批、执行与用量</summary>'+block('批准 '+(a.approved||'未知')+' · 启动 '+(a.started||'未知')+' · 结束 '+(a.finished||'未知')+'\nSHA256 '+a.digest+'\n'+(a.usage||'用量未知'))+'</details>'
+ ).join('')+'</div>';
+}
 function render(){
  const r=cur;let d=$('detail');
  if(!r){d.innerHTML='<h1>开始一次调查</h1><p>在 DSH Web 中提交材料，或点「主动咨询」直接提问。未注册项目时先运行 caseweave add 项目名 绝对路径。</p>';return}
  let pending=r.status==='pending';
- let pay=['failed','done'].includes(r.status)&&r.engine!=='DSH'&&r.actual==null;
+ const rows=r.attempts||[];
+ const unpaid=rows.filter(a=>a.status!=='running'&&a.actual==null);
+ let pay=rows.length?unpaid.length>0:['failed','done'].includes(r.status)&&r.engine!=='DSH'&&r.actual==null;
  d.innerHTML='<div class="line"><div class="row"><b>'+esc(r.project)+' / '+esc(r.issue)+'</b><span class="tag">'+modes[r.mode]+'</span>'+tag(r.status)+'</div><div class="row"><button id="copy">复制票号</button><button id="export">导出 JSON ↓</button></div></div><h1>'+esc(r.question)+'</h1><div class="mono">'+esc(r.created.replace('T',' '))+' · '+r.id.slice(0,8)+' · '+esc(r.engine||'未调用')+' '+esc(r.model)+'</div>'+
- audit(r)+'<div class="tabs">'+['证据与结果','请求全文','审计记录 · '+r.events.length].map((x,i)=>'<button class="'+(i===tab?'active':'')+'" data-tab="'+i+'">'+x+'</button>').join('')+'</div><div id="content">'+content(r)+'</div><div class="decision">'+
+ audit(r)+calls(rows)+'<div class="tabs">'+['证据与结果','请求全文','审计记录 · '+r.events.length].map((x,i)=>'<button class="'+(i===tab?'active':'')+'" data-tab="'+i+'">'+x+'</button>').join('')+'</div><div id="content">'+content(r)+'</div><div class="decision">'+
  (pending?'<h2>本次咨询</h2><div class="filters"><label>客户端<select id="engine">'+options(r.original?{[r.original]:r.original}:{codex:"Codex",claude:"Claude Code"})+'</select></label><label>模型 ID<input id="model" placeholder="使用 CLI 默认模型"></label><label>预留美元<input id="money" type="number" min="0.01" step="0.01" value="3.00"></label></div><label><input type="checkbox" id="scope" '+(r.parent?'checked disabled':'')+'> 在项目目录运行，可继续读取源码和文件</label><div class="mono">'+esc(r.root)+'</div><p>默认使用临时目录。CLI 可能加载本机配置与上下文。预留金额不等于供应商硬限额。</p>':
- (pay?'<label>本次实际费用（美元，按账单登记）<input type="number" min="0" step="0.01" id="money" placeholder="0.00"></label>':
+ (pay?(unpaid.length?'<label>登记哪次调用<select id="billAttempt">'+(unpaid.length>1?'<option value="">请选择调用</option>':'')+
+ unpaid.map(a=>'<option value="'+a.number+'">#'+a.number+' · '+esc(a.engine)+' · '+states[a.status]+' · '+usd(a.reserve)+'</option>').join('')+'</select></label>':'')+'<label>本次实际费用（美元，按账单登记）<input type="number" min="0" step="0.01" id="money" placeholder="0.00"></label>':
  r.actual!=null?'<p>已登记 '+usd(r.actual)+'</p>':r.status==='running'?'<p>正在等待 CLI 返回，页面会自动更新。</p>':''))+
  '<textarea aria-label="备注" placeholder="复核意见、判断变更或退回原因" id="note" rows="2"></textarea><div class="row"><button id="noteBtn">追加意见</button>'+
  (pending?'<button id="reject">退回补证</button><button class="primary" id="run">'+(book.demo?'模拟批准':'批准并调用一次')+'</button>':(pay?'<button class="primary" id="settle">登记费用</button>':'')+(r.session&&r.status==='done'?'<button id="follow">续接本会话</button>':''))+'</div></div>';
@@ -127,7 +138,9 @@ async function act(action){
  try{
  let money=$('money')?.value;
  if(['settle','claude','codex'].includes(action)&&!/^\d+(\.\d{1,2})?$/.test(money))throw Error('请正确填写金额');
- await api(action,{id:cur.id,amount:money?Math.round(Number(money)*100):0,note:$('note').value,model:$('model')?.value.trim(),scope:$('scope')?.checked?'workspace':'brief'});
+ const attempt=action==='settle'&&$('billAttempt')?Number($('billAttempt').value):null;
+ if(attempt===0)throw Error('请选择调用编号');
+ await api(action,{id:cur.id,attempt,amount:money?Math.round(Number(money)*100):0,note:$('note').value,model:$('model')?.value.trim(),scope:$('scope')?.checked?'workspace':'brief'});
  if(action==='reject')tab=0;
  await refresh(true);toast('已记录')
  }finally{busy=false}

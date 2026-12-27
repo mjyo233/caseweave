@@ -8,7 +8,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Literal
 
-from .core import require
+from .core import require, now
+from . import attempts, failures
 from . import flow
 
 def serve_mcp(book,project):
@@ -139,13 +140,19 @@ def command(r,out):
              "--output-format","json","--max-budget-usd",f"{r['reserve']/100:.2f}"]+
             model+(["--resume",sid] if sid else []))
 
-def execute(book,key):
+def execute(book,key, *, attempt=1):
     r=book.detail(key)
+    require(r["status"] == "running", "本票未批准或已结束")
+    if r["packet"].get("kind") == "d2":
+        attempts.claim(book,r,attempt,now())
+    stdout = stderr = b""
     try:
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"answer.md"
             proc=subprocess.run(command(r,path),input=r["prompt"].encode(),cwd=tmp if r["scope"]=="brief" else book.root(r["project"]),
-                                stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=900,check=True)
+                                stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=900,check=True)
+            stdout, stderr = proc.stdout, proc.stderr
+            proc.check_returncode()
             raw=proc.stdout.decode("utf8")
             sid=r.get("previous","")
             if r["engine"]=="codex":
@@ -154,6 +161,7 @@ def execute(book,key):
                 require(done and not any(e.get("type")=="turn.failed" for e in events),"未正常完成")
                 sid=next((e["thread_id"] for e in events if e.get("type")=="thread.started"),sid)
                 usage={"codex_usage_reports":done}
+                require(path.is_file(), "缺少答复")
                 text=path.read_text(encoding="utf8")
             else:
                 event=json.loads(raw)
@@ -162,10 +170,13 @@ def execute(book,key):
                 usage={"claude_session_total_usd_estimate":event.get("total_cost_usd"),
                        "claude_usage":event.get("usage")}
             require(isinstance(sid,str) and sid and sid==r.get("previous",sid) and text.strip(),"输出或会话异常")
-            book.finish(key,text,sid if r["scope"]=="workspace" else "",json.dumps(usage,ensure_ascii=False,indent=2))
     except Exception as exc:
-        # Never persist CLI stderr, tool streams or credentials.
-        reason=type(exc).__name__
-        if isinstance(exc,subprocess.CalledProcessError):
-            reason+=f" (exit {exc.returncode})"
-        book.finish(key,reason+"。请检查 CLI 安装、登录与项目目录。可能已计费，请对账。",error=True)
+        stdout = getattr(exc, "stdout", None) or stdout
+        stderr = getattr(exc, "stderr", None) or stderr
+        category = failures.classify(exc, stdout, stderr)
+        book.finish(key, failures.HINTS[category], error=True, attempt=attempt,
+                    category=category, usage=failures.accounting(stdout,r["engine"]))
+        return
+    book.finish(key,text,sid if r["scope"]=="workspace" else "",
+                failures.accounting(stdout,r["engine"]) if r["packet"].get("kind") == "d2"
+                else json.dumps(usage,ensure_ascii=False,indent=2),attempt=attempt)

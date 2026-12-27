@@ -155,7 +155,7 @@ class Live(unittest.TestCase):
 from pathlib import Path
 import sys,json
 Path(__file__).with_suffix('.seen').write_bytes(sys.stdin.buffer.read())
-answer=json.dumps(dict(answer="ok",verdicts=[dict(status="unknown",refs=[])],
+answer=json.dumps(dict(answer="ok",verdicts=[dict(id=1,status="unknown",refs=[],reason="missing clocks")],
     followups=[dict(task="test",reason="clocks",stop="done")]))
 if sys.argv[0].endswith("codex"):
     assert "--ephemeral" in sys.argv and "test-model" in sys.argv

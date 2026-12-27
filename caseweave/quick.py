@@ -84,6 +84,8 @@ def run(book, args):
     parent = book.detail(r["packet"]["investigation"])
     for n, pivot in enumerate(parent["packet"]["steps"]["synthesis"]["pivots"], 1):
         print(f"  Q{n} {display(pivot['question'])}")
+        if "claim" in pivot:
+            print("     待验命题", display(pivot["claim"]["statement"]))
     print("只发送冻结简报。预留沿用账本，实际费用需对账。")
     while True:
         with book.tx() as c:

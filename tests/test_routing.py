@@ -125,6 +125,29 @@ print(json.dumps(dict(type="turn.completed",usage={"input_tokens":10})))
             else:
                 self.assertEqual(result["answer"], "fake review")
 
+    def test_revision_stays_in_bound_project(self):
+        first = self.finish(self.a, "one")
+        other = self.finish(self.b, "two")
+        self.book.decide(first,"codex",100)
+        self.book.finish(first,json.dumps(dict(answer="incomplete",
+            verdicts=[dict(id=1,status="refute",reason="different units",refs=[1])],followups=[])))
+        receipt = self.call(self.a,"one","review")
+        self.assertIn("caseweave_start_investigation()",receipt["action"])
+        pending = self.call(self.a,"one","start")
+        self.assertTrue(pending["needs_revision"])
+        self.assertIn("caseweave_advance_investigation",pending["next"])
+        data = dict(ticket=first,report="revised in alpha",rca=FINAL["rca"],gaps="offset",
+                    next_test="align clocks",decisions=[
+                        dict(id=1,decision="reject",reason="compare units",refs=[1,2])])
+        self.assertEqual(self.call(self.b,"one","advance",revision=4,data=data)["status"],"session_mismatch")
+        self.assertFalse(self.call(self.a,"one","advance",revision=4,data=dict(data,ticket=other))["accepted"])
+        saved = self.call(self.a,"one","advance",revision=4,data=data)
+        self.assertTrue(saved["accepted"],saved)
+        self.assertEqual(saved["amendment"]["report"],data["report"])
+        self.assertNotIn("amendment",self.call(self.b,"two","start"))
+        self.assertEqual(self.book.detail(other)["status"],"pending")
+        self.assertEqual(self.book.overview()["budget"]["held"],100)
+
     def test_windows_drive_roundtrip(self):
         win = r"C:\Work Dir\project"
         with patch("caseweave.routing.subprocess.check_output", side_effect=[str(self.a), win]) as convert:

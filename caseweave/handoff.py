@@ -108,11 +108,16 @@ def parse_review(c, key, text):
             verdicts = obj["verdicts"]
             check(isinstance(verdicts,list) and len(verdicts)==m["pivot_count"] and len(rows)<=3,
                   "D2 判断或任务数量不匹配")
-            for v in verdicts:
+            for i, v in enumerate(verdicts, 1):
                 check(isinstance(v,dict) and v.get("status") in ("support","refute","unknown")
                       and isinstance(v.get("refs"),list)
                       and all(type(i) is int and 1 <= i <= m["snapshots"] for i in v["refs"])
                       and (rows if v["status"]=="unknown" else v["refs"]), "D2 依据或补证无效")
+                if m.get("protocol_version") == 4:
+                    check(set(v) == {"id","status","refs","reason"} and type(v["id"]) is int
+                          and v["id"] == i and isinstance(v["reason"], str)
+                          and 0 < len(v["reason"].strip()) and len(v["reason"]) <= 600
+                          and len(v["refs"]) == len(set(v["refs"])), "D2 题号或理由无效")
             m["verdicts"] = verdicts
         for row in rows:
             check(isinstance(row, dict) and all(isinstance(row.get(k), str)

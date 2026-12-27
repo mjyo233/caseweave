@@ -64,7 +64,7 @@ def handler(book,token,demo):
                             packet=book.detail(key)["packet"]
                             if packet.get("kind")=="d2":
                                 reply=json.dumps(dict(json.loads(reply),verdicts=[
-                                    dict(status="unknown",refs=[]) for _ in range(packet["pivot_count"])]),ensure_ascii=False)
+                                    dict(id=i+1,status="unknown",refs=[],reason="模拟答复，需核对原文") for i in range(packet["pivot_count"])]),ensure_ascii=False)
                             book.finish(key,reply,"demo-"+key if req.get("scope")=="workspace" else "","模拟调用，未使用 API")
                         else:
                             threading.Thread(target=execute,args=(book,key),daemon=True).start()

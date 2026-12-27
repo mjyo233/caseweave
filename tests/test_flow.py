@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,12 +12,18 @@ from caseweave import flow
 from caseweave.agents import command
 from caseweave.core import Book
 
-OBS = dict(observation="private observation", ids=[1], sources=[
+MATERIALS = [dict(component="clock", access=dict(source="missing",log="full"),
+                  basis="private inventory", refs=[1])]
+BOUNDARY = dict(contract="private contract", identity="private time", alignment="unknown",
+                last_good=[], first_bad=[2], gap="private gap")
+RCA = [dict(component="clock",level="L0",confidence="high",strength="confirmed",
+            finding="private symptom",reason="private reason",refs=[1])]
+OBS = dict(materials=MATERIALS, observation="private observation", ids=[1], sources=[
     dict(file="trial.csv", start=i,end=i,anchor="time=") for i in (1,2)])
-TRACE = dict(derivation="private derivation", assumptions="private assumption", ids=[1,2],
+TRACE = dict(boundary=BOUNDARY, derivation="private derivation", assumptions="private assumption", ids=[1,2],
              checks=[dict(op="sub",args=[[1,1,"0x10"],[2,2,"0.5"]])])
 CHALLENGE = dict(alternative="private rival",test="private counter",gaps="private gap",ids=[2])
-FINAL = dict(report="private conclusion",pivots=[
+FINAL = dict(rca=RCA,no_claim="only raw timestamps",report="private conclusion",pivots=[
     dict(question="Are the clocks aligned?",if_false="Cannot infer ordering",refs=[1])])
 
 
@@ -58,7 +65,7 @@ class FlowTests(unittest.TestCase):
         self.assertIn("features.shell_tool=false", command(self.b.detail(ticket),"tmp"))
         with self.assertRaises(ValueError):
             self.b.decide(ticket,"claude",100)
-        self.b.finish(ticket,json.dumps(dict(answer="unknown",verdicts=[dict(status="unknown",refs=[])],
+        self.b.finish(ticket,json.dumps(dict(answer="unknown",verdicts=[dict(id=1,status="unknown",refs=[],reason="no offsets")],
                     followups=[dict(task="clock",reason="order",stop="offset")])))
         self.assertEqual(self.b.followups("p",ticket)[0]["task"],"clock")
 
@@ -66,7 +73,7 @@ class FlowTests(unittest.TestCase):
         self.prepare()
         ticket=self.submit(3,FINAL)["ticket"]
         self.b.decide(ticket,"claude",10)
-        raw=json.dumps(dict(answer="yes",verdicts=[dict(status="support",refs=[3])],followups=[]))
+        raw=json.dumps(dict(answer="yes",verdicts=[dict(id=1,status="support",refs=[3],reason="unsupported")],followups=[]))
         self.b.finish(ticket,raw)
         r=self.b.detail(ticket)
         self.assertEqual(r["reply"],raw)
@@ -92,7 +99,7 @@ class FlowTests(unittest.TestCase):
 
     def test_repair_without_resending_report(self):
         self.prepare()
-        bad=self.submit(3,dict(report="private"*5000,pivots=[]))
+        bad=self.submit(3,dict(FINAL,report="private"*5000,pivots=[]))
         self.assertFalse(bad["accepted"])
         ok=self.submit(3,dict(reuse_draft=bad["draft"],pivots=FINAL["pivots"]))
         self.assertTrue(ok["synthesis"]["truncated"])
@@ -121,7 +128,7 @@ class FlowTests(unittest.TestCase):
     def test_stop_and_local(self):
         self.assertEqual(self.submit(0,dict(stop="no data"))["phase"],"done")
         flow.start(self.b,"p","B","Trial")
-        for i, data in enumerate([OBS,TRACE,CHALLENGE,dict(report="local",local_only=True)]):
+        for i, data in enumerate([OBS,TRACE,CHALLENGE,dict(FINAL,report="local",local_only=True)]):
             r=flow.advance(self.b,"p","B",i,data)
             self.assertTrue(r["accepted"])
         self.assertEqual(self.b.detail(r["ticket"])["status"],"pending")
@@ -152,11 +159,31 @@ class FlowTests(unittest.TestCase):
             self.b.event(c,key,"DSH","原始提交",json.dumps(dict(revision=3,
                          data=dict(reuse_draft=bad["draft"],report=FINAL["report"]))))
             state["drafts"]["synthesis"]=c.execute("SELECT last_insert_rowid()").fetchone()[0]
+            state.pop("protocol_version")
             state.update(phase="done",revision=4)
             state["steps"]["synthesis"]=dict(report=FINAL["report"])
             c.execute("UPDATE packets SET metadata=? WHERE id=?",(json.dumps(state),key))
             c.execute("UPDATE requests SET status='done',reply=? WHERE id=?",(FINAL["report"],key))
         return key
+
+    def test_unversioned_v034_freezes_identical_bytes(self):
+        key = self.start["investigation"]
+        with self.b.tx() as c:
+            state = flow.load(self.b,c,"p","A")[2]
+            del state["protocol_version"]
+            c.execute("UPDATE packets SET metadata=? WHERE id=?", (json.dumps(state),key))
+        for i, original in enumerate([OBS,TRACE,CHALLENGE,FINAL]):
+            data = {k:v for k,v in original.items() if k not in ("materials","boundary","rca","no_claim")}
+            entry = self.submit(i,data)
+            self.assertTrue(entry["accepted"],entry)
+        ticket = entry["ticket"]
+        # Generated from v0.3.4 (897a3a4) using this unversioned fixture.
+        self.assertEqual(hashlib.sha256(self.b.detail(ticket)["prompt"].encode()).hexdigest(),
+                         "758c27ad7fb4069d4ad7797fe9a8e4adb89ac89f1ed28a4fa500f3c4040fcd57")
+        self.b.decide(ticket,"codex",1)
+        self.b.finish(ticket,json.dumps(dict(answer="old",verdicts=[dict(status="support",refs=[1])],followups=[])))
+        self.assertEqual(self.b.detail(ticket)["packet"]["answer"],"old")
+        self.assertNotIn("needs_revision",flow.start(self.b,"p","A",""))
 
     def test_backfill_accepted_draft_only(self):
         key=self.legacy()
@@ -207,6 +234,10 @@ class FlowTests(unittest.TestCase):
         self.assertIn("row=30",body["sources"][idx-1])
         self.assertEqual(body["checks"][-1]["args"][0],[idx,30,"30"])
         self.assertEqual(body["checks"][-1]["result"],49)
+        self.b.decide(result["ticket"],"codex",1)
+        self.b.finish(result["ticket"],json.dumps(dict(answer="ok",followups=[],verdicts=[
+            dict(id=1,status="support",reason="last",refs=[idx])])))
+        self.assertEqual(flow.start(self.b,"p","A","")["review"]["verdicts"][0]["local_refs"], [30])
 
     def test_race(self):
         self.prepare()
@@ -269,3 +300,9 @@ class Stdio(unittest.IsolatedAsyncioTestCase):
                 resumed=await call("start_investigation")
                 self.assertEqual(resumed["review"]["reply"],"offline result")
                 self.assertNotIn("review_command",resumed)
+                self.assertTrue(resumed["needs_revision"])
+                edited = await call("advance_investigation",revision=resumed["revision"],data=dict(
+                    ticket=state["ticket"],report="revised",rca=RCA,gaps="no offset",next_test="sync",
+                    decisions=[dict(id=1,decision="unresolved",refs=[],reason="unstructured")]))
+                self.assertTrue(edited["accepted"],edited)
+                self.assertEqual((await call("start_investigation"))["amendment"]["report"],"revised")

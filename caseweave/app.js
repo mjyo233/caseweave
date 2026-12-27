@@ -6,18 +6,45 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const usd=n=>'$'+(n/100).toFixed(2);
 const states={investigating:"调查中",pending:"待审批",running:"运行中",done:"已完成",failed:"失败",rejected:"已退回"};
 const kinds={investigation:"分阶段调查",d2:"D2 独立复审",evidence:"原文",observation:"观察",derivation:"推导",hypothesis:"假设",blind:"独立判断",targeted:"定向审查",continue:"增量复核"};
+const boxLabels={white:"源码可见",gray:"部分实现可见",black:"仅外部观测",unknown:"尚未确认"};
+const levels={L0:"现象",L1:"首个异常",L2:"异常区间",L3:"机制",L4:"实现"};
+const strengths={confirmed:"已证实",inferred:"推断",conditional:"有条件",insufficient:"证据不足"};
+const confidence={high:"高",medium:"中",low:"低"};
+const choices={accept:"采纳",reject:"驳回",unresolved:"未决"};
+const refs=ids=>ids?.length?ids.map(i=>'#'+esc(i)).join(' '):'未知';
+function assessments(rows){
+ return (rows||[]).map(x=>'<h3>'+esc(x.component)+' · '+esc(x.level)+' '+levels[x.level]+
+  ' · '+strengths[x.strength]+' · 可信度'+confidence[x.confidence]+'</h3>'+esc(x.finding)+
+  '<br>'+esc(x.reason)+' · '+refs(x.refs)+(x.implementation?' · 实现 '+refs(x.implementation):'')+(x.validation?' · 验证 '+refs(x.validation):'')).join('');
+}
+function engineering(m){
+ const s=m.steps,b=s.trace?.boundary,a=m.amendment;
+ const components=(s.observe?.materials||[]).map(x=>'<p><b>'+esc(x.component)+' · '+boxLabels[x.visibility]+
+  '</b> · '+esc(Object.entries(x.access).map(([k,v])=>k+'='+v).join(' / '))+'<br>'+esc(x.basis)+' · '+refs(x.refs)+'</p>').join('');
+ const interval=b?'<p>'+esc(b.contract)+'<br>最后正常 '+refs(b.last_good)+' → 首个异常 '+refs(b.first_bad)+
+  ' · '+esc(b.alignment)+'<br>'+esc(b.identity)+'<br>限制 · '+esc(b.gap)+'</p>':'';
+ const questions=(s.synthesis?.pivots||[]).map((p,i)=>{
+  const v=a?.verdicts[i],d=a?.decisions[i];
+  return '<h3>Q'+(i+1)+' · '+esc(p.question)+'</h3>'+
+   (p.claim?'待验命题 · '+esc(p.claim.statement)+' · '+refs(p.refs)+'<br>证伪方式 · '+esc(p.claim.falsifier)+'<br>':'')+
+   (v?'复审 · '+esc(v.status)+' · '+esc(v.reason)+' · '+refs(v.local_refs)+'<br>':'')+
+   (d?'DS '+choices[d.decision]+' · '+esc(d.reason)+' · '+refs(d.refs):'');
+ }).join('');
+ return (a?'<h2>综合修订</h2>'+block(a.report)+assessments(a.rca)+'<h3>剩余缺口与验证</h3>'+block(a.gaps+'\n'+a.next_test):'')+
+  components+interval+(a?'<details><summary>初稿分级</summary>'+assessments(s.synthesis.rca)+'</details>':assessments(s.synthesis?.rca))+questions;
+}
 function audit(r){
  const m=r.packet;
  if(!m.kind)return '';
  if(m.kind==='investigation')return '<div class="panel"><b>调查 · '+esc(m.phase)+'</b> · v'+esc(m.revision)+' · '+m.sources.length+' 段原文'+
- (m.ticket?'<br>D2 '+link(m.ticket):'')+'<details><summary>阶段、计算与冻结原文</summary>'+block(JSON.stringify(m,null,2))+'</details></div>';
+ (m.ticket?'<br>D2 '+link(m.ticket):'')+engineering(m)+'<details><summary>阶段、计算与冻结原文</summary>'+block(JSON.stringify(m,null,2))+'</details></div>';
 
  const links=ids=>ids.map(link).join(' ');
  const ids=JSON.parse(r.inputs);
  return '<div class="panel"><b>'+kinds[m.kind]+'</b> · '+
  (m.kind==='d2'?'D2 · '+m.snapshots+' 段原文 · '+m.pivot_count+' 个关键问题 · '+r.prompt.length+' 字符'+
  (m.selection?'<details><summary>交接范围 · 原文 '+m.snapshots+'/'+m.selection.local_sources+' · 计算 '+m.selection.check_ids.length+'/'+m.selection.local_checks+'</summary>按 D2 编号排列的本地原文编号 '+esc(m.selection.source_ids.join(', '))+'<br>本地计算编号 '+esc(m.selection.check_ids.join(', '))+'</details>':'')+
- '<p>本地调查 '+link(m.investigation)+' · 仅发送问题、原文与核算。请检查选材与措辞，临时目录不提供强隔离。</p>'+
+ '<p>本地调查 '+link(m.investigation)+' · 仅发送问题、待验命题（如有）、原文与核算。请检查选材与措辞，临时目录不提供强隔离。</p>'+
  (r.status==='done'&&!m.answer?'<p>答复格式异常，请核查原文。</p>':''):
  m.history?'引用 '+m.snapshots+' 组原文，新增 '+m.included.length+' 项 · '+r.prompt.length+' 字符'+
  (m.base?'<br>上次复核 '+link(m.base):'')+
@@ -68,7 +95,7 @@ function content(r){
  (ids.length?'<h3>引用分支 · '+ids.length+'</h3><div class="row">'+ids.map(link).join('')+'</div><details><summary>查看本轮实际请求快照</summary>'+block(r.prompt)+'</details>':'')+
  (r.parent?'<h3>续接会话</h3>'+link(r.parent):'')+
  (r.evidence?'<h3>原文快照</h3>'+block(r.evidence):'')+
- (r.reply?'<h3>'+(r.status==='rejected'?'退回原因':'结果与记录')+'</h3>'+block(r.reply):'')+
+ (r.reply?'<h3>'+(r.status==='rejected'?'退回原因':r.packet.amendment?'原始报告':'结果与记录')+'</h3>'+block(r.reply):'')+
  r.events.filter(e=>e.action.startsWith('验证')||e.action==='人工复核').map(e=>'<h3>'+esc(e.action)+'</h3>'+block(e.body)).join('')+
  (!ids.length&&!r.evidence&&!r.reply?'<p>此次只提交问题，打开「请求全文」查看。</p>':'');
 }

@@ -37,6 +37,8 @@ def load_source(home, key):
                            (old, row["project"], row["issue"])).fetchone()[0]
         require(flow.select_packet(row["question"], state)[0] == prompt, "重建简报与原票不同，停止")
         state.pop("drafts", None)
+        if "amendment" in state:
+            state["revision"] = state.pop("amendment")["base_revision"]
         return row, state, old, prompt
 
 

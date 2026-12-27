@@ -117,7 +117,10 @@ def investigation(book, cfg, op, args):
     state.pop("review_command", None)
     if "protocol" in state:
         state["protocol"] = state["protocol"].replace("advance_investigation", "caseweave_advance_investigation")
-    if state.get("ticket") and state.get("review", {}).get("status", "pending") == "pending":
+    state["next"] = (state["next"].replace("advance_investigation", "caseweave_advance_investigation")
+                     .replace("recover_draft", "caseweave_recover_draft"))
+    if (state.get("ticket") and state.get("review", {}).get("status", "pending") == "pending"
+            and state.get("accepted") is not False and not state.get("local_only")):
         state["next"] = ("交付报告、限制和票号。新完成调查且用户没有要求仅本地时，或用户明确要求复审时，"
                          "仅调用一次 caseweave_review，无需参数。等待用户选择，禁止代选、轮询或自动重试。"
                          "对照复审意见与原结论，说明证据缺口。")

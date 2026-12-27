@@ -35,6 +35,8 @@ def main():
     ap=argparse.ArgumentParser(prog="caseweave")
     ap.add_argument("--home",default="~/.local/state/caseweave")
     sub=ap.add_subparsers(dest="cmd",required=True)
+    from . import quick
+    quick.add_parser(sub)
     for name in ("add","mcp"):
         a=sub.add_parser(name)
         a.add_argument("project")
@@ -58,6 +60,12 @@ def main():
             serve(Book(a.home),a.port)
         return
     book=Book(a.home)
+    if a.cmd=="review":
+        try:
+            quick.run(book,a)
+        except (ValueError, EOFError) as exc:
+            ap.error(str(exc) or "终端输入中断")
+        return
     if a.cmd=="add":
         book.register(a.project,a.root)
         print("DSH stdio command:",sys.executable)

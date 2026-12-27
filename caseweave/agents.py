@@ -1,7 +1,9 @@
-"""MCP only queues requests. Only the local review server calls the CLI."""
+"""MCP only queues requests. Local Web or terminal approval starts a CLI."""
 import json
 import re
 import subprocess
+import shlex
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
@@ -22,17 +24,26 @@ def serve_mcp(book,project):
     m=FastMCP("caseweave_"+project, log_level="WARNING",
               instructions=f"项目 {project}。"+flow.INSTRUCTIONS)
 
+    def instructions(result):
+        if result.get("review_command"):
+            cli = Path(sys.executable).with_name("caseweave")
+            args = [str(cli)] if cli.is_file() else ["caseweave"]
+            if book.home != (Path.home()/".local/state/caseweave").resolve():
+                args.extend(["--home",str(book.home)])
+            result["review_command"] = shlex.join([*args, "review", result["ticket"][:12]])
+        return result
+
     @m.tool()
     def start_investigation(issue:str, question:str="")->dict[str,Any]:
         """用 Caseweave 调查的默认入口。自行取稳定英文数字短编号 issue（可带 -），
-        question 为中性问题。恢复时只给原 issue。按 next 只读调查，持续 advance，直到 done。"""
-        return flow.start(book, project, issue, question)
+        question 为中性问题。恢复或读取复审时只给原 issue，查看 review。按 next 只读调查，持续 advance，直到 done。"""
+        return instructions(flow.start(book, project, issue, question))
 
     @m.tool()
     def advance_investigation(issue:str, revision:int, data:Any)->dict[str,Any]:
         """提交当前阶段 data 对象（字段见 next、protocol）。先存原稿，按返回的新 revision 继续。
         accepted=false 时仅修正这一步。done 时交付结论、限制、票号，停下等待用户。"""
-        return flow.advance(book, project, issue, revision, data)
+        return instructions(flow.advance(book, project, issue, revision, data))
 
     @m.tool()
     def recover_draft(issue:str, draft:int=0, offset:int=0)->dict[str,Any]:

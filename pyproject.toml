@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "caseweave"
-version = "0.3.1"
+version = "0.3.2"
 description = "Local evidence review and approval for DSH Web, Codex and Claude Code"
 requires-python = ">=3.10"
 readme = "README.md"

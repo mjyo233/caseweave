@@ -15,7 +15,7 @@ python3 -m venv .cw-venv &&
 .cw-venv/bin/python -I -c 'from caseweave import flow; from importlib.metadata import version; print(version("caseweave"))'
 ```
 
-应打印 0.3.1。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
+应打印 0.3.2。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
 
 ## 2. 注册项目并生成连接配置
 
@@ -67,7 +67,31 @@ Windows 方式使用 C:\Windows\System32\wsl.exe 和当前 WSL 发行版，携�
 
 每个项目配置一个服务器，仅对相应工作区启用。避免同时暴露无关项目。重载 MCP 或重启 DSH 并开启新会话。工具列表应出现带服务器前缀的 start_investigation、advance_investigation、recover_draft。服务器只管理调查，DSH 本身仍需相应的文件读取权限。保留 DSH 自己的工具授权策略。
 
-## 4. 启动审计页并验收
+## 4. 在 DSH 发起调查
+
+在 DSH Web 打开第二步打印的 Linux 示例目录（Windows DSH 用户可在已注册项目中用同样的两行示例日志验证），发送一句话。
+
+> 用 Caseweave 调查 timing.log 里的耗时差异，工单 SAMPLE-01。
+
+- 检查首先调用 start_investigation，随后按阶段提交。如打开可选审计页，应看到「调查中」、原始提交、原文及核算。期望差值 55 ms。两行日志不足以证明原因。
+- 正常完成时应有本地调查报告和一张 D2 待审批票，预留为零。材料耗尽主动停止时仅有本地未决报告。示例不需要付费，可在终端按 p 预览后回车退出。
+- 如果当前 DSH 版本未注入服务器指令，在项目级常驻指令中一次性加入「用户要求 Caseweave 调查时，先调用本项目 start_investigation，按 next 连续调用 advance_investigation，交付后暂停，不自行调用高级模型。」若工具列表都没有，先排查服务器和项目启用范围。
+- 日常可说「用 Caseweave 调查这次启动失败」或「用 Caseweave 查这份报告，只要本地结果」。需要继续时说「继续 Caseweave 工单 SAMPLE-01」。新调查使用新编号，避免意外复用已关闭的目标。
+
+## 5. 终端快速复审（默认，无需开端口）
+
+只要 DS 调查时，看到结果即可结束。需要第二意见时，在运行 Caseweave 的 Linux / WSL 本人终端复制 DSH 返回的指定票命令。无需复制票号到浏览器。也可在仓库目录执行：
+
+```bash
+.cw-venv/bin/caseweave review
+```
+
+- 只有一张 D2 时直接显示，多张先选序号。可传 `--project gfx` 或指定复审票唯一前缀。核对问题与授权范围，p 查看实际请求全文，回车退出并保留票。切勿将审批命令交给 DS 代执行。
+- 输入 1 批准一次 Codex，2 批准一次 Claude Code。首次使用各 CLI 默认模型、预留 3 美元。按 m 切换模型 ID 或改预留，或在命令行附加 `--codex-model gpt-6-astra`、`--claude-model 模型ID`、`--usd 2.50`。设置不产生调用。每个项目、每个客户端自动沿用最近成功的 D2 模型参数和预留，包括 Web 批准的记录。空模型参数继续使用对应 CLI 当时的默认值。
+- 复审后终端显示答案并写回原账本。在 DSH 说「读取这次复审结果」或指定 issue。用户仍需发起读取，DSH 不会自动收到推送。
+- CLI 需要在该终端 PATH 上并已登录。仅支持交互式 D2 新简报，禁止管道确认。使用自定义 --home 或 CASEWEAVE_CENTS 时，终端和 Web 须用同一账本和月限额。预留不是实际费用，账单结算、退回和完整审计仍可按需打开 Web。中断或失败请先核对状态和计费，切勿直接重试。
+
+### 可选的 Web 审计与复审
 
 在安装 Caseweave 的 Linux 或 WSL 主机上另开终端，进入仓库目录，长期运行下列命令。若要用 Codex 或 Claude，先在这个终端确认对应 CLI 的 PATH 和登录。
 
@@ -78,17 +102,6 @@ Windows 方式使用 C:\Windows\System32\wsl.exe 和当前 WSL 发行版，携�
 在浏览器打开打印的完整地址，保留 # 后的凭据，不要分享。与 MCP 通过同一 SQLite 账本通信。
 
 若 Linux 主机在远端，保持服务仅监听回环地址。在本机用 `ssh -N -L 8731:127.0.0.1:8731 用户名@主机` 转发默认端口，随后访问打印的完整地址。
-
-在 DSH Web 打开第二步打印的 Linux 示例目录（Windows DSH 用户可在已注册项目中用同样的两行示例日志验证），发送一句话。
-
-> 用 Caseweave 调查 timing.log 里的耗时差异，工单 SAMPLE-01。
-
-- 检查首先调用 start_investigation，随后按阶段提交。审计页中应看到「调查中」、原始提交、原文及核算。期望差值 55 ms。两行日志不足以证明原因。
-- 正常完成时应有本地调查报告和一张 D2 待审批票，预留为零。材料耗尽主动停止时仅有本地未决报告。示例不需要付费，查看请求全文后可退回。
-- 如果当前 DSH 版本未注入服务器指令，在项目级常驻指令中一次性加入「用户要求 Caseweave 调查时，先调用本项目 start_investigation，按 next 连续调用 advance_investigation，交付后暂停，不自行调用高级模型。」若工具列表都没有，先排查服务器和项目启用范围。
-- 日常可说「用 Caseweave 调查这次启动失败」或「用 Caseweave 查这份报告，只要本地结果」。需要继续时说「继续 Caseweave 工单 SAMPLE-01」。新调查使用新编号，避免意外复用已关闭的目标。
-
-## 5. 真实复审
 
 1. 选 D2 独立复审，查看「请求全文」。核对问题、反事实、原文、数字与授权范围。措辞、路径和选材仍可能暗示结论。DS 的内部报告和草稿留在本地账本。
 2. 选择 Codex 或 Claude Code，填写可用模型 ID（例如 gpt-6-astra）和预留金额，点击「批准并调用一次」。D2 禁用项目目录与旧会话。一次审批最多启动一个 CLI 进程，实际请求次数取决于客户端。临时目录与工具配置不提供系统级隔离。

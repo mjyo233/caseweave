@@ -137,9 +137,32 @@ def export(src, folder, compact=False):
              "chain-error.json", "dispatch.json", "acceptance.json", "evidence-bank.json",
              "ds-audit.json", "ds-target.json", "rca.json", arm+".answer.txt", arm+".prompt.txt"]
     with zipfile.ZipFile(file, "w", compression=zipfile.ZIP_DEFLATED) as z:
+        # Include only named public deliverables. Never export client streams or local paths.
+        for root in sorted((src/"checkpoints").glob("*")):
+            if root.is_symlink() or not root.is_dir():
+                continue
+            index = load(root, "index.json")
+            index.pop("workspace", None)
+            z.writestr("checkpoints/"+root.name+"/index.json", json.dumps(index))
+            for n, item in index["latest"].items():
+                if n not in {"ds-report.md","ds-refs.json","ds-review.json","ds-chain.json",
+                             "ds-target.json","ds-audit.json"} or (src/n).exists():
+                    continue
+                h = item["sha256"]
+                if not (len(h)==64 and all(c in "0123456789abcdef" for c in h)):
+                    continue
+                try:
+                    text = nova.checked_output(root,n+"."+h,8_000_000)
+                except (OSError, ValueError):
+                    print("产物仅在本地检查点保留",n)
+                    continue
+                z.writestr("checkpoints/"+root.name+"/"+n,text)
         for n in names:
             if (src / n).is_file():
-                z.writestr(n, nova.checked_output(src, n, 8_000_000))
+                try:
+                    z.writestr(n, nova.checked_output(src, n, 8_000_000))
+                except (ValueError, OSError):
+                    print("未导出，仅本地保存",n)
         if not compact:
             with tempfile.TemporaryDirectory() as tmp:
                 for n, expected in nova.fixture(Path(tmp), True).items():

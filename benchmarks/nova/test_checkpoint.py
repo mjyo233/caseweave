@@ -1,0 +1,91 @@
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import checkpoint
+import lab
+import recover
+import windows
+
+
+class Checkpoints(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name).resolve()
+        self.win = self.out/"windows"
+        self.folder = self.win/"testbed"
+        self.folder.mkdir(parents=True)
+        self.store = self.out/"checkpoints"/"DS"
+        self.nova = lab.nova
+        old = self.nova.CASE
+        self.addCleanup(setattr,self.nova,"CASE",old)
+        self.nova.CASE = "R14"
+
+    def test_durations(self):
+        with patch.dict(os.environ,{},clear=True):
+            self.assertEqual(windows.deadline(),10800)
+            os.environ["NOVA_DSH_TIMEOUT"]="0"
+            self.assertIsNone(windows.deadline())
+            os.environ["NOVA_DSH_TIMEOUT"]="36001"
+            self.assertEqual(windows.deadline(),36001)
+
+    def test_interrupted(self):
+        def slow(*args):
+            p=self.folder/"ds-report.md"
+            p.write_text("first")
+            for i in range(100):
+                if list(self.store.glob("ds-report.md.*")):
+                    break
+                time.sleep(.01)
+            p.write_text("last"*2000001)
+            raise subprocess.TimeoutExpired("local",5,output=b'{"type":"final","text":"partial"}')
+        with patch.object(windows,"run",slow), self.assertRaises(subprocess.TimeoutExpired):
+            checkpoint.run(self.out,self.win,"DS",checkpoint.PRIMARY,interval=.01)
+        self.assertEqual(len(list(self.store.glob("ds-report.md.*"))),2)
+        info=lab.load(self.store,"index.json")
+        self.assertEqual(info["state"],"timeout")
+        self.assertEqual(info["latest"]["ds-report.md"]["bytes"],8000004)
+        self.assertEqual(next(self.store.glob("final.txt.*")).read_text(),"partial")
+
+    def test_nonzero_partial(self):
+        (self.folder/"ds-report.md").write_text("saved")
+        (self.folder/"ds-refs.json").symlink_to(self.folder/"ds-report.md")
+        proc=subprocess.CompletedProcess([],1,'{"type":"thinking","text":"secret"}','rate limit')
+        with patch.object(windows,"run",return_value=proc):
+            checkpoint.run(self.out,self.win,"DS",checkpoint.PRIMARY)
+        info=lab.load(self.store,"index.json")
+        self.assertEqual(info["category"],"rate_limit")
+        self.assertEqual(list(info["latest"]),["ds-report.md"])
+        self.assertFalse(any(b"secret" in p.read_bytes() for p in self.store.iterdir()))
+
+    def test_resume(self):
+        self.folder.rmdir()
+        self.nova.write(self.out/"run.json",dict(case="R14",archive_sha256=self.nova.archive_sha(),
+            check=False,order="D2",model="gpt-6-astra",effort="medium"))
+        def fail(*args):
+            (self.folder/"ds-report.md").write_text("大"*42000)
+            self.nova.write(self.folder/"ds-refs.json",[dict(file="native/format.h",
+                start=1,end=1,anchor="pragma")])
+            self.nova.write(self.folder/"ds-review.json",dict(
+                pivots=[dict(question="why",if_false="other",refs=[1])],checks=[]))
+            return subprocess.CompletedProcess([],1,'{"type":"status","phase":"step_end","usage":{"totalTokens":10}}','')
+        with patch.object(windows,"run",fail),patch.object(self.nova,"codex",side_effect=AssertionError):
+            with self.assertRaisesRegex(ValueError,"Windows DSH"):
+                self.nova.execute(self.out,self.win,False,"D2","gpt-6-astra")
+            lab.export(self.out,self.out/"export",compact=True)
+            archive=next(self.out.glob("export/*.zip"))
+            with zipfile.ZipFile(archive) as z:
+                self.assertEqual(len(z.read("checkpoints/DS/ds-report.md")),126000)
+            for src in [archive,self.out]:
+                target,_,_=recover.prepare(src,self.out/"recovery")
+                self.assertEqual(lab.load(target,"validation.json")["report_chars"],42000)
+                self.assertEqual(lab.load(target,"recovery.json")["original_status"],"failed")
+                self.assertLess(lab.load(target,"review.json")["packet_chars"],8000)
+            self.assertEqual(lab.load(self.out,"usage.json")["DS"]["status"],"failed")

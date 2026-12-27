@@ -286,3 +286,19 @@ coverage_audit.py 接受一个或多个成功的单题 D2 zip、批次 results.z
 ### 登记新题
 
 corpus.PACKS 绑定家族名、固定 zip 的 SHA256、存储方式和题号。paths 按题号/路径存放，objects 按 objects/文件摘要去重。manifest.json 映射题号至相对文件名和 SHA256，提取时只写入目标题目。每题必须有 ISSUE.md。压缩包仅包含可分发的 UTF-8 文本、源码及许可证。生成器、答案、补丁、编译产物、模型历史和任何敏感材料不得混入。先手工审核内容，路径校验无法识别正文中的答案。给同一题换数据时更新摘要，历史运行与新材料不能直接混用。
+
+## 长调查保全与冷启动 D2 恢复
+
+Windows DSH 的调查、清单补生成、补证和审核默认每次最长 10800 秒。可在 WSL 设 `export NOVA_DSH_TIMEOUT=7200` 改成两小时，或设为 0 取消本地调查超时。预检和 Codex 使用独立超时。长任务可能增加费用。不会自动重跑模型。WSL 超时不保证 Windows 子进程已经结束，请先核对再决定是否恢复。
+
+- 每次正式 DSH 调用在结果目录创建 checkpoints/阶段名。每 5 秒检查约定输出文件，结束或异常时再保存一次。非空内容按 SHA256 去重，本地保留多个版本，index.json 列最新摘要、字节数、进程状态和耗时，versions.jsonl 列历史。文件名为原文件名加点和摘要。仅在本地另存可识别的 final.text 最终答复。没有保存原始工具流、思考流和 stderr。初始调查提示要求尽早写阶段性报告。对尚未写出、轮询间被覆盖、磁盘满或主机断电时尚未落盘的内容无法保证恢复。
+- 存档独立于格式、字符数和交接限制。检查点是未经审核的原件，可能尚未写完或含有敏感内容。仅本机查看。导出时只选约定文件，执行大小、疑似密钥和编码检查，拒绝的文件保留在本机。单个报告交接和单文件导出上限 8000000 字节。JSON 交接文件仍执行各自大小和结构限制。
+- 单独的 D/D2/D3 等封闭复审不将 DS 报告全文发给 Codex，报告超过 8000 字符告警保留。A 等涉及报告全文的对照流程仍有 8000 字符上限。引用、计算和终审提示预算照常校验，超限不自动付费。下游 DS 补证可能再次读取原报告。
+- 对初审前停止的非 R7 冷启动 D2，可从 WSL 原结果目录或可信的单次 ZIP 导入。ZIP 需有根目录 run.json、usage.json、job.txt，和同一目录内完整的 ds-report.md、ds-refs.json、ds-review.json。不要传整个批次 results.zip。恢复会从固定题包重建材料、重验引用和完整 D2 提示。旧故障包如无原始摘要，只能证明当前材料通过校验，无法证明当时进程正常退出。保留原失败记录，恢复副本和续跑元数据中记录 recovery。恢复单独统计，不计作首次成功。
+
+```bash
+# 仅离线验证，打印可单独续跑的命令
+.nova-venv/bin/python benchmarks/nova/recover.py ~/caseweave-exports/R14-recovery.zip
+# 或直接核验，通过后授权一次 Codex D2，永不重跑 DSH
+.nova-venv/bin/python benchmarks/nova/recover.py ~/caseweave-exports/R14-recovery.zip --run
+```

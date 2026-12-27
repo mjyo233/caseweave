@@ -1,6 +1,7 @@
 """Run Windows DSH from WSL without handling credentials in Python."""
 
 import base64
+import os
 import json
 import shutil
 import subprocess
@@ -36,7 +37,14 @@ def powershell():
     return launcher
 
 
-def ps(code):
+def deadline():
+    seconds = int(os.environ.get("NOVA_DSH_TIMEOUT", "10800"))
+    if seconds < 0:
+        raise ValueError("NOVA_DSH_TIMEOUT 必须为非负秒数，0 表示不限时")
+    return seconds or None
+
+
+def ps(code, timeout=2700):
     cmd = base64.b64encode((PS + code).encode("utf-16le")).decode()
     launcher = powershell()
     try:
@@ -47,7 +55,7 @@ def ps(code):
             stderr=subprocess.PIPE,
             encoding="utf8",
             errors="replace",
-            timeout=2700,
+            timeout=timeout,
         )
     except OSError as exc:
         raise ValueError(
@@ -107,6 +115,6 @@ $opts=@('--profile','headless','--patch',$patch,'--permission-mode','workspace-w
         + r"""
 Get-Content -LiteralPath (Join-Path $root 'job.txt') -Encoding UTF8 -Raw | & $launcher @opts -
 exit $LASTEXITCODE
-"""
+""", timeout=deadline()
     )
     return r

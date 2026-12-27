@@ -15,7 +15,7 @@ python3 -m venv .cw-venv &&
 .cw-venv/bin/python -I -c 'from caseweave import flow; from importlib.metadata import version; print(version("caseweave"))'
 ```
 
-应打印 0.3.2。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
+应打印 0.3.3。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
 
 ## 2. 注册项目并生成连接配置
 

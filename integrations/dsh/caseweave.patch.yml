@@ -1,0 +1,3 @@
+- insert:
+    - id: caseweave-review-demo
+      name: ./index.mjs

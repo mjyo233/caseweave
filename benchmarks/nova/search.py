@@ -24,7 +24,7 @@ def tree(prefix: str = "") -> str:
         f"{n} {sum(1 for _ in p.open())}"
         for n, p in sorted(files.items())
         if n.startswith(prefix) and (prefix or not n.startswith("profiles/"))
-    ) + (" plus profiles/board_NNN.c for 000..215" if not prefix else "")
+    ) + (" plus profiles/board_NNN.c for 000..215" if not prefix and "profiles/board_000.c" in files else "")
 
 
 @m.tool(

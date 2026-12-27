@@ -1,4 +1,36 @@
-# Nova R7 · 仅用于本地盲测
+# Nova · 本地盲测
+
+## Relay10 多题入口
+
+仓库已包含 Relay10-blind.zip。默认 R7 是原 Nova。R01 到 R10 是新题，R07 与 R7 不同。每次只提取所选题的原始文件。生成器、真值和评分工具不随题包分发。请在仓库根目录运行，正式调查需要 WSL 的 Windows 互操作、Windows DSH 和已登录的 WSL Codex。
+
+离线检查单题或全部新题，无需客户端，不启动模型。
+
+```bash
+.nova-venv/bin/python benchmarks/nova --case R01 --check-case
+for n in {01..10}; do .nova-venv/bin/python benchmarks/nova --case "R$n" --check-case || break; done
+```
+
+以下命令每行独立授权一次实验，逐步检查输出后再执行下一行。换题时每行都要改题号。省略 --order 的新题正式运行会被拒绝。
+
+```bash
+# 1. Windows DSH 调查并同时生成 pivots，Astra 初审一次，不跑 A/B/C/D
+.nova-venv/bin/python benchmarks/nova --case R01 --order D2 --model gpt-6-astra --run
+# 2. D3 主动补证和一次封闭复审
+.nova-venv/bin/python benchmarks/nova --case R01 --order D3 --from-ds latest-D2 --run
+# 3. E3 用同一 D2 初审任务定向补证和一次复审
+.nova-venv/bin/python benchmarks/nova --case R01 --order E3 --from-ds latest-D2 --run
+# 4. E4 独立审核、按需定向补证和一次终审
+.nova-venv/bin/python benchmarks/nova --case R01 --order E4 --from-ds latest-E3 --run
+```
+
+四步全部成功会发起四次 Codex CLI 调用。各阶段可能包含多轮请求。D2 不产生可调度任务时 E3 停止，不伪造任务。E4 仍要求成功的 E3，自动尝试导入相容的 D3、E 的证据。原 R7 的 D2 仍从已有 D 恢复。
+
+latest-D2、latest-E、latest-E3 按题号和固定包摘要筛选。多次重复实验建议显式传入结果目录，避免同题的其他批次被选中。可用 --validate-only DIR 替换 --from-ds DIR --run 离线验证。新题冷启动 D2 已冻结输入后，若仅初审失败，可用 --case R01 --order D2 --from-ds DIR --run 复用调查。DS 输入摘要异常时停止。
+
+run.json 和新题 comparison.json 记录 case 和 archive_sha256。分开统计从头准备成本与复用后的新增成本，按实际调用计费，同一 D2 不重复累计。E4 导入了其他组的补证，不能把 E4 终审用量单独当作冷启动成本。答卷用独立评审包离线打分。
+
+## Nova R7 旧入口
 
 在 Caseweave 仓库根目录、已安装项目依赖的 WSL Python 环境中执行以下命令。
 

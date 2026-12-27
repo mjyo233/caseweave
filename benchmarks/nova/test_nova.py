@@ -65,8 +65,8 @@ elif what=="powershell.exe":
             fault=os.getenv("FAULT")
             if fault=="partial":emit(type="status",phase="step_end",usage={})
             if fault=="tools":emit(type="tool_call")
-            src=next(p for p in sorted(path.rglob("*.c")) if p.read_text().startswith('#include'))
-            plan={"refs":[dict(file=src.relative_to(path).as_posix(),start=1,end=1,anchor="#include",tasks=[2])],
+            src=path/"telemetry.py" if (path/"routing.py").exists() else next(p for p in sorted(path.rglob("*.c")) if p.read_text().startswith('#include'))
+            plan={"refs":[dict(file=src.relative_to(path).as_posix(),start=1,end=1,anchor=src.read_text()[:6] if src.suffix==".py" else "#include",tasks=[2])],
                   "unresolved":[1],"checks":[]}
             if '"paths"' in (path.parent/"job.txt").read_text():
                 plan["refs"][0].pop("tasks")
@@ -88,9 +88,9 @@ elif what=="powershell.exe":
             assert "DO_NOT_LEAK_123" in (path/"ds-report.md").read_text()
             with (home/"chains").open("a") as f:f.write("1")
             emit(type="status",phase="step_end",usage=dict(totalTokens=77))
-            src=next(p for p in sorted(path.rglob("*.c")) if p.read_text().startswith('#include'))
-            plan={"refs":[dict(file=src.relative_to(path).as_posix(),start=1,end=1,anchor="#include",pivots=[1])],
-                  "unresolved":[],"checks":[dict(pivot=1,expr=["count","#include"])]}
+            src=path/"telemetry.py" if (path/"routing.py").exists() else next(p for p in sorted(path.rglob("*.c")) if p.read_text().startswith('#include'))
+            plan={"refs":[dict(file=src.relative_to(path).as_posix(),start=1,end=1,anchor=src.read_text()[:6] if src.suffix==".py" else "#include",pivots=[1])],
+                  "unresolved":[],"checks":[dict(pivot=1,expr=["count","def collect" if src.suffix==".py" else "#include"])]}
             if os.getenv("FAULT")=="number":plan["checks"][0]["expr"]=["sub",[1,1,"999"],[1,1,"555"]]
             if os.getenv("FAULT")=="modify":(path/"ds-review.json").write_text("tampered")
             (path/"ds-chain.json").write_text(json.dumps(plan))
@@ -110,6 +110,10 @@ elif what=="powershell.exe":
             sys.exit()
         (path/'ds-report.md').write_text("DO_NOT_LEAK_123")
         refs=[dict(file='ISSUE.md',start=1,end=1,anchor="Nova")]
+        if (path/"routing.py").exists():
+            assert not list(path.rglob("*.zip")) and not (path/"judge").exists()
+            refs=[dict(file="routing.py",start=1,end=1,anchor="def resolve")]*24
+            refs[-1]=dict(file="logs/field.log",start=1,end=1,anchor=(path/"logs/field.log").read_text()[:8])
         if os.getenv('FAULT')=='refs':refs[0]['file']='ds-report.md'
         (path/'ds-refs.json').write_text(json.dumps(refs))
         if 'D' in os.environ["EXPECTED_ORDER"]:
@@ -131,7 +135,10 @@ elif what=="codex":
     index=len(log.read_text().splitlines()) if log.exists() else 0
     arm=os.environ['EXPECTED_ORDER'][index]
     assert ('DO_NOT_LEAK_123' in prompt)==(arm=='A')
-    assert ('独立判断' in prompt)==(arm=='B' or 'strong_inference' in prompt)
+    if prompt.startswith('# R'):
+        assert '正常组为何不挂' not in prompt
+    else:
+        assert ('独立判断' in prompt)==(arm=='B' or 'strong_inference' in prompt)
     assert '仅返回 JSON 对象' in prompt
     if arm=='C': assert 'snapshot' not in prompt
     if arm=='D':
@@ -139,11 +146,16 @@ elif what=="codex":
         assert 'mcp_servers={}' in sys.argv and '禁止调用工具' in prompt
         with log.open('a') as f:print(os.getcwd(),file=f)
         emit(type="turn.started")
-        if "strong_inference" in prompt:
+        if "strong_inference" in prompt and "grade" in prompt:
             assert "private verdict" not in prompt
             grade=dict(candidate="candidate",location="file",grade="conditional",refs=[1],missing=["trace"],alternatives=["alternative"],verification="test")
             if os.getenv("FAULT")=="bad_grade":grade["grade"]="demonstrated"
             emit(type="item.completed",item=dict(type="agent_message",text=json.dumps(dict(answer="sample",rca=grade,followups=[],verdicts=[dict(status="refute",refs=[1])]))))
+            emit(type="turn.completed",usage=dict(input_tokens=100,output_tokens=10))
+            sys.exit()
+        if prompt.startswith("# R"):
+            rows=[dict(task=t,reason="why",stop="enough") for t in ("trace","compare")]
+            emit(type="item.completed",item=dict(type="agent_message",text=json.dumps(dict(answer="private verdict",followups=rows,verdicts=[dict(status="unknown",refs=[1])]))))
             emit(type="turn.completed",usage=dict(input_tokens=100,output_tokens=10))
             sys.exit()
         emit(type="item.completed",item=dict(type="agent_message",text=json.dumps(dict(answer="E1",followups=[],verdicts=[dict(status="support",refs=[1])]*(1 if "测试前提" in prompt else 3)))))
@@ -162,6 +174,58 @@ elif what=="codex":
 
 
 class Nova(unittest.TestCase):
+    def test_relay_cases(self):
+        from unittest.mock import patch
+        for case in runner.CASES[1:]:
+            with patch.object(runner, "CASE", case):
+                dest = self.root / case
+                files = runner.fixture(dest, True)
+                root = dest / "testbed"
+                self.assertEqual(set(files), {
+                    p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()
+                })
+                self.assertEqual((root / "ISSUE.md").read_text().splitlines()[0], "# " + case)
+                self.assertNotIn("manifest.json", files)
+                self.assertIn("ds-review.json", (dest / "job.txt").read_text())
+                self.assertFalse(runner.matches(dict(archive_sha256=runner.RELAY_SHA)))
+        with patch.object(runner, "RELAY_SHA", "bad"):
+            with patch.object(runner, "CASE", "R01"):
+                with self.assertRaises(ValueError):
+                    runner.fixture(self.root)
+        self.replay("--case", "R07", "--check-case")
+        self.replay("--case", "R11", "--check-case", ok=False)
+        self.replay("--case", "R01", "--run", ok=False)
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_relay_pipeline(self):
+        def run(arm, source=None):
+            args = ["--case", "R01", "--order", arm, "--run"]
+            if source:
+                args.extend(["--from-ds", source])
+            self.replay(*args)
+            calls = self.root / "calls"
+            self.assertEqual(len(calls.read_text().splitlines()), 1)
+            calls.unlink()
+            dst = next(self.root.rglob(arm + ".prompt.txt")).parent
+            meta = json.loads((dst / "run.json").read_text())
+            self.assertEqual(meta["case"], "R01")
+            self.assertEqual(meta["archive_sha256"], runner.RELAY_SHA)
+            return dst
+
+        d2 = run("D2")
+        self.assertEqual(set(json.loads((d2 / "usage.json").read_text())), {"DS", "D2"})
+        self.replay("--case", "R01", "--validate-only", d2, "--order", "D2")
+        for src in (d2, "latest-D2"):
+            self.replay("--case", "R02", "--validate-only", src, "--order", "D3", ok=False)
+        run("D3", "latest-D2")
+        run("E3", d2)
+        e4 = run("E4", "latest-E3")
+        bank = json.loads((e4 / "bank-seed.json").read_text())
+        self.assertEqual(set(bank["extensions"]), {"E3", "D3"})
+        self.replay("--case", "R07", "--validate-only", e4, "--order", "E4", ok=False)
+        self.replay("--case", "R01", "--validate-only", e4, "--order", "E4")
+        self.assertFalse((self.root / "calls").exists())
+
     def make_d2(self):
         src = self.legacy()
         self.replay("--run", "--from-ds", src, "--order", "D", "--supplement-review")

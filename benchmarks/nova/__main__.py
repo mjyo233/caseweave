@@ -636,8 +636,12 @@ def execute(out, win, check, order, model):
     write(out / "usage.json", results)
     if run.returncode:
         save(out, results)
-        code = checkpoint.category(run.stderr, run.stdout)
-        raise ValueError(f"Windows DSH 失败 {code}，退出码 {run.returncode}。请查看 checkpoints/DS")
+        if order != "D2":
+            code = checkpoint.category(run.stderr, run.stdout)
+            raise ValueError(f"Windows DSH 失败 {code}，退出码 {run.returncode}。请查看 checkpoints/DS")
+        checkpoint.verify_delivery(out, "DS", folder, checkpoint.PRIMARY)
+        results["DS"].update(process_exit=run.returncode, status="unverified")
+        print(f"警告 DSH 退出 {run.returncode}，继续独立验收 D2 输入", flush=True)
     require(
         folder.resolve() == folder
         and all(
@@ -662,6 +666,7 @@ def execute(out, win, check, order, model):
         raise ValueError("；".join(problems) + "。已有产物见 checkpoints/DS")
     if order == "D2":
         meta = json.loads((out / "run.json").read_text())
+        meta["ds_process_exit"] = run.returncode
         meta.update(review_plan=True, review_origin="cold", input_sha256={
             n: hashlib.sha256(checked_output(out, n).encode()).hexdigest()
             for n in [*names, "job.txt"]
@@ -723,7 +728,10 @@ ISSUE.md 是题干，ds-report.md 是未经验证的旧报告。evidence.json �
             **stats, status="failed" if run.returncode else "unverified"
         )
         write(out / "usage.json", results)
-        require(run.returncode == 0, "补生成失败，未启动 D")
+        if run.returncode:
+            results["DS_review"].update(process_exit=run.returncode, status="unverified")
+            checkpoint.verify_delivery(out,"DS_review",folder,["ds-review.json"])
+            validation_update(out, warnings=[f"DS_review 退出 {run.returncode}，独立校验产物"])
         require(
             folder.resolve() == folder
             and all(
@@ -831,7 +839,10 @@ def run_dsh(out, manifest, results, stage, inputs, instructions, output, job_nam
             **stats, status="failed" if run.returncode else "unverified"
         )
         write(out / "usage.json", results)
-        require(run.returncode == 0, "DS 补证失败，未启动复审")
+        if run.returncode:
+            results[stage].update(process_exit=run.returncode, status="unverified")
+            checkpoint.verify_delivery(out,stage,folder,[output])
+            validation_update(out, warnings=[f"{stage} 退出 {run.returncode}，独立校验产物"])
         require(
             folder.resolve() == folder
             and all(
@@ -875,6 +886,13 @@ def evaluate(
     try:
         prompts = packets(out, clean, out / "ledger", manifest, closed=order in CLOSED_ARMS)
         refs = json.loads(checked_output(out, "ds-refs.json"))
+        exits = results["DS"].get("stage_exits", [])
+        if results["DS"].get("process_exit"):
+            exits = [dict(phase="DS", exit=results["DS"]["process_exit"])]
+        if exits:
+            validation_update(out, warnings=[
+                f"{item['phase']} 退出 {item['exit']}，独立校验产物" for item in exits if item["exit"]
+            ])
         results["DS"]["status"] = "ok"
         if supplement:
             require(order == "D" and not validate_only, "补生成仅支持单独 D 组")
@@ -884,7 +902,7 @@ def evaluate(
             if supplement or (out / "ds-review.json").exists():
                 plan = json.loads(checked_output(out, "ds-review.json"))
                 require(isinstance(plan, dict), "D 需要有效的问题清单")
-            prefix = (clean / "ISSUE.md").read_text() + "\n" + review_task() + review.RULES
+            intro = (clean / "ISSUE.md").read_text() + "\n" + review_task()
             suffix = "\n" + review.RESPONSE
             arm = order if order in SINGLE_ARMS else "D"
             # Only a real historical D baseline requires a reduced D packet.
@@ -896,6 +914,7 @@ def evaluate(
             packet, audit = review.compile_packet(
                 clean, refs, plan, "ISSUE.md", all_refs=expanded, on_budget=record_budget
             )
+            prefix = intro + review.rules(audit["checks"])
             if arm == "D2":
                 original_hash = None
                 if not cold_d2:
@@ -913,6 +932,7 @@ def evaluate(
                     packet, audit = review.compile_packet(
                         clean, refs, plan, "ISSUE.md", all_refs=True, on_budget=record_budget
                     )
+                prefix = intro + review.rules(audit["checks"])
                 original_ids = sorted({i for pivot in plan["pivots"] for i in pivot["refs"]})
                 audit.update(
                     arm="D2",
@@ -980,6 +1000,8 @@ def evaluate(
                     packet = dispatch.incremental(
                         clean, manifest, refs, packet, audit, prior, delta, budget
                     )
+                    if prefix == intro + review.RULES:
+                        prefix = intro + review.rules(audit["checks"])
                     prefix += evidence_plan.RULES if arm == "E3" else dispatch.RULES
                     if arm == "E3":
                         packet = dispatch.restore_sources(
@@ -1017,6 +1039,14 @@ def evaluate(
                     )
                 else:
                     packet = chain.extend(clean, manifest, refs, packet, audit, delta)
+                    prefix = intro + review.rules(audit["checks"])
+                skipped = [c for c in audit["checks"] if c.get("status") == "skipped"]
+                if skipped:
+                    notices = [f"{arm} 核算 #{c['index']} 已跳过，未验证：{c['reason']}" for c in skipped]
+                    audit.setdefault("warnings", []).extend(notices)
+                    validation_update(out, warnings=notices)
+                    for notice in notices:
+                        print("警告", notice, flush=True)
                 results[stage]["status"] = "ok"
                 print(
                     f"{arm} 新增 {len(delta['refs'])} 段，核算 {len(delta['checks'])} 项，DS 未决 {delta['unresolved']}",

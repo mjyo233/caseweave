@@ -831,14 +831,24 @@ class Nova(unittest.TestCase):
         from unittest.mock import patch
 
         d2 = self.make_d2()
-        for fault in ("modify", "number"):
-            with patch.dict(os.environ, FAULT=fault):
-                self.replay("--run", "--from-ds", d2, "--order", "D3", ok=False)
+        with patch.dict(os.environ, FAULT="modify"):
+            self.replay("--run", "--from-ds", d2, "--order", "D3", ok=False)
         (d2 / "ds-review.json").write_text("{}")
         self.replay("--run", "--from-ds", d2, "--order", "D3", ok=False)
         self.replay("--run", "--order", "D3", ok=False)
         self.assertFalse((self.root / "calls").exists())
-        self.assertEqual((self.root / "chains").read_text(), "11")
+        self.assertEqual((self.root / "chains").read_text(), "1")
+
+    def test_d3_partial_calculation(self):
+        from unittest.mock import patch
+        d2 = self.make_d2()
+        with patch.dict(os.environ, FAULT="number"):
+            self.replay("--run", "--from-ds", d2, "--order", "D3")
+        out = next(self.root.rglob("D3.prompt.txt")).parent
+        audit = json.loads((out/"review.json").read_text())
+        self.assertEqual(audit["checks"][-1]["status"], "skipped")
+        self.assertNotIn("result", audit["checks"][-1])
+        self.assertTrue(json.loads((out/"validation.json").read_text())["warnings"])
 
     def test_chain_calculations(self):
         source = {(1, 1): "alpha=34, beta=0x1fUL, bits=0xff, width=65"}
@@ -933,8 +943,10 @@ class Nova(unittest.TestCase):
             ["div", [1, 1, "12"], ["sub", [1, 1, "12"], [1, 1, "12"]]],
         ]:
             delta["checks"][0]["expr"] = expr
-            with self.assertRaises(ValueError):
-                extend()
+            rejected = json.loads(extend())["calculations"][-1]
+            self.assertEqual(rejected["status"], "skipped")
+            self.assertNotIn("result", rejected)
+            self.assertNotIn("expr", rejected)
         delta["checks"] = []
         with self.assertRaises(ValueError):
             extend()
@@ -1221,13 +1233,11 @@ class Nova(unittest.TestCase):
 
         for duration in ("115ms", "115ns", "115us", "115µs", "115μs", "115s"):
             (self.root / "sample").write_text("84\n" + duration)
-            with self.assertRaisesRegex(ValueError, "E2"):
-                build(False)
+            self.assertIn("E2", build(False)["checks"][0]["reason"])
             self.assertEqual(build(True)["checks"][0]["result"], 31)
         for bad in ("115ms2", "115ms_x", "a115ms", "1115ms", "115.0ms", "-115ms", "115id"):
             (self.root / "sample").write_text("84\n" + bad)
-            with self.assertRaisesRegex(ValueError, "原文数字不匹配"):
-                build(True)
+            self.assertIn("原文数字不匹配", build(True)["checks"][0]["reason"])
 
     def test_domain_independent(self):
         review = runner.review
@@ -1248,8 +1258,10 @@ class Nova(unittest.TestCase):
         self.assertNotIn("private", packet)
         for arg in [[1, 1, "5"], [1, 1, "46"], [3, 3, "0"], [1, 2, "17"]]:
             plan["checks"][0]["args"][0] = arg
-            with self.assertRaises(ValueError):
-                review.compile_packet(self.root, refs, plan, "issue")
+            packet, info = review.compile_packet(self.root, refs, plan, "issue")
+            self.assertEqual(info["checks"][0]["status"], "skipped")
+            self.assertNotIn("result", info["checks"][0])
+            self.assertNotIn("private", packet)
         (self.root / "data").write_text("x" * 8001 + "\n")
         with self.assertRaises(ValueError):
             review.compile_packet(self.root, refs[:1], None, "issue")

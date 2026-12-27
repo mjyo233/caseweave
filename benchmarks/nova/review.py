@@ -1,19 +1,11 @@
 """Experimental, domain-independent bounded review of validated text references."""
 
 import json
-import operator
 import re
+import exact
 
 BUDGET = 8000
 D2_LIMIT = 24000
-OPS = {
-    "sub": operator.sub,
-    "xor": operator.xor,
-    "and": operator.and_,
-    "eq": operator.eq,
-    "lt": operator.lt,
-    "add": operator.add,
-}
 SCHEMA = """
 仅输出如下结构：
 {"pivots":[{"question":"哪个必要条件可能不成立？","if_false":"条件不成立时改变什么判断？","refs":[1,2]}],"checks":[]}
@@ -22,8 +14,8 @@ question 和 if_false 都必须是非空字符串，各建议不超过 150 字�
 排除已由确定计算解决的小问题。每个问题引用 ds-refs.json 的 1 起算序号，兼顾反证。
 不要给出判决、排序或相信程度。所选原文去重后尽量小于 5000 字符。
 checks 可为空或最多 6 个计算，例如 {"op":"sub","args":[[1,12,"45"],[2,8,"17"]]}。
-每项参数是 [引用编号,原文件行号,原样数字串]，十进制或 0x 十六进制，必须来自已选证据。
-只允许 add/sub/xor/and/eq/lt。不要写预计结果。没有合适操作就留空。
+每项参数是 [引用编号,原文件行号,原样数字串]，可带正负号的整数、0x 十六进制、十进制小数或分数 p/q，必须来自已选证据。
+允许 add/sub/mul/ratio(精确除法)/div(整除)/mod/xor/and/or/shl/shr/eq/lt。不要写预计结果。没有合适操作就留空。
 """
 JOB = "\n另写第三个文件 ds-review.json（本次共三个文件）。" + SCHEMA
 LEGACY = [
@@ -42,34 +34,24 @@ def compute(item, lines):
     check(isinstance(item, dict) and set(item) == {"op", "args"}, "计算字段错误")
     op, args = item["op"], item["args"]
     check(
-        isinstance(op, str) and op in OPS and isinstance(args, list) and len(args) == 2,
+        isinstance(op, str) and op in exact.OPS and isinstance(args, list) and len(args) == 2,
         "不支持的计算",
     )
     values = []
     for arg in args:
         check(isinstance(arg, list) and len(arg) == 3, "参数格式错误")
         ref, line, literal = arg
+        check(type(ref) is int and type(line) is int
+              and 0 < ref < 10**9 and 0 < line < 10**9, "引用编号或行号无效")
         check(
-            type(ref) is int and type(line) is int and (ref, line) in lines,
+            (ref, line) in lines,
             f"计算引用不在已选证据中 (E{ref} 行 {line})",
         )
-        check(
-            isinstance(literal, str)
-            and re.fullmatch(r"(?:0[xX][0-9a-fA-F]{1,16}|[0-9]{1,20})", literal),
-            "仅可使用无符号整数",
-        )
-        # Accept a complete decimal duration, never a prefix of an ID or fraction.
-        # No unit conversion: the reviewer still checks dimensional consistency.
-        suffix = "" if literal.lower().startswith("0x") else r"(?:ns|us|µs|μs|ms|s)?"
-        check(
-            re.search(
-                r"(?<![\w.+-])" + re.escape(literal) + suffix + r"(?![\w.])",
-                lines[ref, line],
-            ),
-            f"原文数字不匹配 (E{ref} 行 {line})",
-        )
-        values.append(int(literal, 16 if literal.lower().startswith("0x") else 10))
-    return {**item, "result": OPS[op](*values)}
+        try:
+            values.append(exact.literal(literal, lines[ref, line]))
+        except ValueError as exc:
+            raise ValueError(f"E{ref} 行 {line} {exc}") from None
+    return {**item, "result": exact.encode(exact.apply(op, *values))}
 
 
 def compile_packet(clean, refs, plan, issue_path, *, all_refs=False, on_budget=None):
@@ -140,11 +122,22 @@ def compile_packet(clean, refs, plan, issue_path, *, all_refs=False, on_budget=N
                 shown[name, n] = i
                 anchors.append(f"{n} {content[n - 1]}")
         sources[f"E{i}"] = [name, *anchors]
+    results = []
+    for i, item in enumerate(checks, 1):
+        try:
+            results.append(compute(item, lines))
+        except ValueError as exc:
+            results.append(exact.skipped(i, exc))
+            message = f"核算 #{i} 已跳过，未验证，不作为证据：{exc}"
+            warnings.append(message)
+            print("警告", message, flush=True)
     data = {
         "pivots": pivots,
         "sources": {f"E{i}": sources[f"E{i}"] for i in sorted(selected)},
-        "calculations": [compute(item, lines) for item in checks],
+        "calculations": results,
     }
+    if any(r.get("status") == "skipped" for r in results):
+        data["check_notice"] = "skipped 表示未验证，禁止用作证据。"
     raw = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     size = len(raw)
     limit = D2_LIMIT if all_refs else BUDGET
@@ -177,6 +170,25 @@ RULES = """
 逐一给出关键问题的支持、反驳或未知及 E 编号。若缺少关键前提，明确写证据不足，
 只提出最小补证任务，包含目标、能区分的预测和停止条件，禁止猜测或自行扩展调查。
 """
+
+
+def rules(checks):
+    """Do not change the bytes of historical integer-only review prompts."""
+    def extended(node):
+        if not isinstance(node, list):
+            return False
+        if len(node) == 3 and type(node[0]) is int and isinstance(node[2], str):
+            return "." in node[2] or "/" in node[2]
+        return any(extended(child) for child in node)
+
+    for item in checks:
+        if (item.get("status") == "skipped" or isinstance(item.get("result"), str)
+                or extended(item.get("args", item.get("expr")))):
+            return RULES.replace(
+                "计算仅核对整数和算术",
+                "skipped 项未验证，不可作证。小数和分数结果用精确字符串表示，计算仅核对原文数字和算术",
+            )
+    return RULES
 
 
 RESPONSE = """

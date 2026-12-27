@@ -98,7 +98,7 @@ def hints(source, phase, manifest):
     return names
 
 
-def investigate(out, case, model, source=None):
+def investigate(out, case, model, source=None, *, accept_draft=False):
     nova.CASE = case
     manifest = nova.fixture(out, True)
     (out/"job.txt").write_text(COMMON+"\n".join(PHASES.values())+NOTE+FINAL)
@@ -120,6 +120,24 @@ def investigate(out, case, model, source=None):
             (out/name).write_text(text)
             state["done"][phase] = sha
         state["history"] = old["history"]
+        # Only a fully validated legacy draft, explicitly requested, may be promoted.
+        if accept_draft:
+            phase = old.get("draft",{}).get("phase")
+            require(phase in PHASES and list(PHASES).index(phase)==len(state["done"]),
+                    "没有可验收的下一阶段草稿")
+            name = phase+"-draft.json"
+            text = nova.checked_output(source,name,8_000_000)
+            sha = digest(text)
+            require(sha==old["draft"]["sha"],"草稿摘要变化")
+            root = source/"checkpoints"/phase
+            index = load(root,"index.json")
+            require(index["latest"]["milestone.json"]["sha256"]==sha
+                    and digest(nova.checked_output(root,"milestone.json."+sha,8_000_000))==sha,
+                    "草稿与原始检查点不一致")
+            extend(clean,manifest,bundle,text)
+            checkpoint.atomic(out/(phase+".json"),text.encode())
+            state["done"][phase]=sha
+            state["accepted_draft"]=phase
         state["resumed_from"] = source.name
     persist(out/"progress.json", state)
     persist(out/"run.json", meta)
@@ -167,39 +185,46 @@ def investigate(out, case, model, source=None):
             stats, _ = nova.summarize(stdout, True)
             summary = load(out/"checkpoints"/phase, "index.json")["diagnostics"]
             state["history"].append(dict(phase=phase, exit=status, diagnostics=summary, **stats))
-            persist(out/"progress.json", state)
             ds = aggregate(state["history"])
             persist(out/"usage.json", {"DS":dict(ds, status="failed" if status else "unverified")})
-            # Always stop on client failure. Save a valid, independently checkable
-            # partial draft for the next attempt without promoting it to evidence.
+            attempt = state["history"][-1]
+            attempt["delivery"] = "pending"
+            persist(out/"progress.json", state)
+            try:
+                accept(out, phase, folder, inputs, outputs, manifest, bundle, state, meta, ds)
+            except (ValueError, OSError, KeyError, TypeError) as exc:
+                attempt["delivery"] = "rejected"
+                persist(out/"progress.json", state)
+                raise ValueError(f"{phase} 退出 {status}，产物未通过验收：{exc}") from exc
+            attempt["delivery"] = "accepted"
+            if not final:
+                persist(out/"usage.json", {"DS":ds})
             if status:
-                if not final and (folder/"milestone.json").is_file():
-                    try:
-                        draft = nova.checked_output(folder,"milestone.json",8_000_000)
-                        extend(clean,manifest,dict(notes=[],evidence=[]),draft)
-                    except (OSError,ValueError,TypeError,KeyError):
-                        pass
-                    else:
-                        checkpoint.atomic(out/(phase+"-draft.json"),draft.encode())
-                        state["draft"] = dict(phase=phase,sha=digest(draft))
-                        persist(out/"progress.json",state)
-                raise ValueError(f"DS {phase} 退出 {status}，检查 checkpoints/{phase}")
-            require(all(p.resolve()==p and p.is_file() and hashlib.sha256(p.read_bytes()).digest()==h
-                        for p,h in inputs.items()), "阶段输入变化")
-            for name in outputs:
-                text = nova.checked_output(folder, name, 8_000_000 if not final else None)
-                if final:
-                    (out/name).write_text(text)
-                else:
-                    extend(clean, manifest, bundle, text)
-                    checkpoint.atomic(out/(phase+".json"), text.encode())
-                    state["done"][phase] = digest(text)
-                    persist(out/"progress.json", state)
-    meta["input_sha256"] = {n:digest(nova.checked_output(out,n)) for n in (*checkpoint.PRIMARY,"job.txt")}
-    persist(out/"run.json", meta)
-    nova.evaluate(out, manifest, {"DS":ds}, "D2", model, cold_d2=True, validate_only=True)
+                message = f"{phase} 退出 {status}，已独立验收产物，保留退出记录"
+                print("警告", message, flush=True)
+            persist(out/"progress.json", state)
     state["ready"] = True
     persist(out/"progress.json", state)
+
+
+def accept(out, phase, folder, inputs, outputs, manifest, bundle, state, meta, ds):
+    clean = out/"testbed"
+    require(all(p.resolve() == p and p.is_file() and hashlib.sha256(p.read_bytes()).digest() == h
+                for p, h in inputs.items()), "阶段输入变化")
+    checkpoint.verify_delivery(out, phase, folder, outputs)
+    if phase != "synthesis":
+        text = nova.checked_output(folder, "milestone.json", 8_000_000)
+        extend(clean, manifest, bundle, text)
+        checkpoint.atomic(out/(phase+".json"), text.encode())
+        state["done"][phase] = digest(text)
+        return
+    for name in outputs:
+        checkpoint.atomic(out/name, nova.checked_output(folder,name).encode())
+    meta["stage_exits"] = [dict(phase=h["phase"], exit=h["exit"]) for h in state["history"]]
+    meta["input_sha256"] = {n:digest(nova.checked_output(out,n)) for n in (*checkpoint.PRIMARY,"job.txt")}
+    ds["stage_exits"] = meta["stage_exits"]
+    persist(out/"run.json", meta)
+    nova.evaluate(out, manifest, {"DS":ds}, "D2", meta["model"], cold_d2=True, validate_only=True)
 
 
 def main():
@@ -207,9 +232,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=nova.CASES[1:], required=True)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--accept-draft", action="store_true", help="重验并接收旧版失败阶段的完整草稿")
     parser.add_argument("--run", action="store_true")
     parser.add_argument("--review", action="store_true", help="成功后追加一次 Astra D2")
     args = parser.parse_args()
+    if args.accept_draft and not args.resume:
+        parser.error("--accept-draft 需要 --resume")
     if not args.run:
         print("仅预览，最多四次 Windows DSH，Astra 次数", int(args.review))
         return 0
@@ -219,7 +247,7 @@ def main():
     print("结果目录", out, flush=True)
     model = "gpt-6-astra"
     try:
-        investigate(out,args.case,model,args.resume)
+        investigate(out,args.case,model,args.resume,accept_draft=args.accept_draft)
     except (ValueError,OSError,KeyError,TypeError,subprocess.SubprocessError) as exc:
         nova.validation_update(out,error=exc)
         print("已停止，不自动重试", exc)

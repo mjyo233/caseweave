@@ -119,6 +119,31 @@ class Store:
                 self.keep("final.txt", BytesIO(text.encode("utf8", errors="replace")))
 
 
+def verify_delivery(out, stage, folder, names):
+    """Only admit files that still match the last durable snapshot byte for byte."""
+    root = out / "checkpoints" / stage
+    index = json.loads((root / "index.json").read_text())
+    for name in names:
+        entry = index["latest"].get(name)
+        path = folder / name
+        if (not entry or name in index["errors"] or path.resolve() != path
+                or not path.is_file() or path.stat().st_nlink != 1):
+            raise ValueError(f"{stage} 缺少有效检查点 {name}")
+        sha = entry["sha256"]
+        if not re.fullmatch("[a-f0-9]{64}", sha):
+            raise ValueError("检查点摘要错误")
+        saved = root / (name + "." + sha)
+        for file in (saved, path):
+            if file.resolve() != file or not file.is_file():
+                raise ValueError("检查点路径变化")
+            h = hashlib.sha256()
+            with file.open("rb") as stream:
+                while block := stream.read(1024 * 1024):
+                    h.update(block)
+            if h.hexdigest() != sha:
+                raise ValueError(f"{stage} 交付物与检查点不一致 {name}")
+
+
 def category(stderr, stdout):
     errors = [stderr or ""]
     for line in stdout.splitlines():

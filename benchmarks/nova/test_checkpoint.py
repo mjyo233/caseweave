@@ -70,6 +70,24 @@ class Checkpoints(unittest.TestCase):
         self.assertEqual(list(info["latest"]),["ds-report.md"])
         self.assertFalse(any(b"secret" in p.read_bytes() for p in self.store.iterdir()))
 
+    def test_cold_nonzero(self):
+        self.folder.rmdir()
+        self.nova.write(self.out/"run.json",dict(case="R14",archive_sha256=self.nova.archive_sha(),
+            check=False,order="D2",model="gpt-6-astra",effort="medium"))
+        def complete(*args):
+            (self.folder/"ds-report.md").write_text("report")
+            self.nova.write(self.folder/"ds-refs.json", [dict(file="native/format.h",
+                start=1,end=1,anchor="pragma")])
+            self.nova.write(self.folder/"ds-review.json",dict(
+                pivots=[dict(question="why",if_false="other",refs=[1])],checks=[]))
+            return subprocess.CompletedProcess([],1,"","")
+        with patch.object(windows,"run",complete), patch.object(self.nova,"run_reviews") as review:
+            self.nova.execute(self.out,self.win,False,"D2","gpt-6-astra")
+        review.assert_called_once()
+        ds = lab.load(self.out,"usage.json")["DS"]
+        self.assertEqual((ds["process_exit"],ds["status"]),(1,"ok"))
+        self.assertTrue(lab.load(self.out,"validation.json")["warnings"])
+
     def test_resume(self):
         self.folder.rmdir()
         self.nova.write(self.out/"run.json",dict(case="R14",archive_sha256=self.nova.archive_sha(),
@@ -82,8 +100,12 @@ class Checkpoints(unittest.TestCase):
                 pivots=[dict(question="why",if_false="other",refs=[1])],checks=[]))
             return subprocess.CompletedProcess([],1,'{"type":"status","phase":"step_end","usage":{"totalTokens":10}}','')
         with patch.object(windows,"run",fail),patch.object(self.nova,"codex",side_effect=AssertionError):
-            with self.assertRaisesRegex(ValueError,"Windows DSH"):
-                self.nova.execute(self.out,self.win,False,"D2","gpt-6-astra")
+            # Recreate an old failure that stopped before admission.
+            self.nova.fixture(self.out, True)
+            self.folder.mkdir()
+            proc = checkpoint.run(self.out,self.win,"DS",checkpoint.PRIMARY)
+            stats, _ = self.nova.summarize(proc.stdout, True)
+            self.nova.save(self.out, {"DS":dict(stats,status="failed")})
             lab.export(self.out,self.out/"export",compact=True)
             archive=next(self.out.glob("export/*.zip"))
             with zipfile.ZipFile(archive) as z:

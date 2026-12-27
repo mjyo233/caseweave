@@ -68,8 +68,8 @@ def job(budget):
 refs 最多 12 段，每段 1–50 行，至少一行不在旧引用中。路径用 /，anchor 为同一行连续 4–100 字符。
 tasks 是 dispatch.json 的任务 ID 数组，与原审查问题编号无对应关系。每个任务需有关联原文或在 unresolved 中列出编号，可两者兼有。
 无新证据可返回空 refs 和全部未决编号。不产生结论。checks 可空，最多 8 项，只用相关且可查的原样数字；
-[证据编号,原文件行号,"原样数字串"]，均从 1 起算，新引用接在原编号后。无符号十进制或 0x 十六进制，
-二元操作 add sub mul div mod and or xor eq lt shl shr 最多四层。可用 ["count","所引原文字面串"] 统计含该串的行数。
+[证据编号,原文件行号,"原样数字串"]，均从 1 起算，新引用接在原编号后。带符号整数、0x 十六进制、小数或分数 p/q，
+二元操作 add sub mul ratio(精确除法) div(整除) mod and or xor eq lt shl shr 最多四层。可用 ["count","所引原文字面串"] 统计含该串的行数。
 不得填入预期结果。只写文件，不附带其他材料。"""
 
 
@@ -143,7 +143,7 @@ def incremental(clean, manifest, refs, packet, audit, prior, delta, budget):
                     operands(part)
 
     for c in result["calculations"]:
-        operands(c["expr"])
+        operands(c.get("expr"))
     # A D2 excerpt may point into an omitted excerpt. Rebuild the retained
     # lines directly, including any overlapping numeric operands.
     context = {}

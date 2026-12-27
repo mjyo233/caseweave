@@ -23,6 +23,7 @@ class Stages(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.calls = []
         self.fail = "trace"
+        self.invalid = True
         self.out = self.root/"one"
         self.out.mkdir()
         self.model = "gpt-6-astra"
@@ -45,13 +46,61 @@ class Stages(unittest.TestCase):
             nova.write(folder/"ds-review.json",dict(pivots=[dict(question="why",if_false="other",refs=[1])],checks=[]))
         else:
             if phase == "trace" and self.calls.count("trace")==2:
-                self.assertIn("unverified_draft",packet)
+                self.assertNotIn("unverified_draft",packet)
                 self.assertEqual(packet["unverified_attempted_paths"],["ISSUE.md"])
             nova.write(folder/"milestone.json",dict(note="test",refs=[
                 dict(file="ISSUE.md",start=1,end=1,anchor="现场工单")]))
+        if self.invalid and phase == self.fail:
+            (folder/"milestone.json").write_text('{"note":')
         return subprocess.CompletedProcess([],int(phase==self.fail),
             '{"type":"tool_call","args":{"path":"ISSUE.md"}}\n'
             '{"type":"status","phase":"step_end","usage":{"totalTokens":42}}\n',"")
+
+    def test_valid_nonzero(self):
+        self.invalid = False
+        staged.investigate(self.out,"R17",self.model)
+        progress=load(self.out,"progress.json")
+        self.assertTrue(progress["ready"])
+        self.assertEqual(progress["history"][1]["exit"],1)
+        self.assertEqual(progress["history"][1]["delivery"],"accepted")
+        self.assertEqual(self.calls, [*staged.PHASES,"synthesis"])
+        self.assertEqual(load(self.out/"checkpoints/trace","index.json")["state"],"failed")
+
+    def test_valid_synthesis_nonzero(self):
+        self.fail = "synthesis"
+        self.invalid = False
+        staged.investigate(self.out,"R17",self.model)
+        self.assertTrue(load(self.out,"progress.json")["ready"])
+        self.assertEqual(load(self.out,"run.json")["stage_exits"][-1]["exit"],1)
+
+    def test_modified_input_blocks_admission(self):
+        self.invalid = False
+        def mutate(home, check):
+            result = self.fake(home, check)
+            (home/"testbed"/"ISSUE.md").write_text("changed")
+            return result
+        with patch.object(windows,"run",mutate), self.assertRaisesRegex(ValueError,"输入变化"):
+            staged.investigate(self.out,"R17",self.model)
+        self.assertEqual(load(self.out,"progress.json")["done"],{})
+
+    def test_legacy_draft(self):
+        self.invalid = False
+        staged.investigate(self.out,"R17",self.model)
+        progress=load(self.out,"progress.json")
+        progress["ready"]=False
+        progress["history"]=progress["history"][:2]
+        del progress["done"]["challenge"]
+        progress["draft"]={"phase":"trace","sha":progress["done"].pop("trace")}
+        (self.out/"trace.json").rename(self.out/"trace-draft.json")
+        nova.write(self.out/"progress.json",progress)
+        self.calls.clear()
+        new=self.make("legacy")
+        staged.investigate(new,"R17",self.model,self.out,accept_draft=True)
+        self.assertEqual(self.calls,["challenge","synthesis"])
+        self.assertEqual(load(new,"progress.json")["accepted_draft"],"trace")
+        (self.out/"trace-draft.json").write_text("{}")
+        with self.assertRaisesRegex(ValueError,"草稿摘要"):
+            staged.investigate(self.make("bad"),"R17",self.model,self.out,accept_draft=True)
 
     def test_resume(self):
         with self.assertRaisesRegex(ValueError,"trace"):

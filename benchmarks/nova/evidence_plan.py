@@ -29,7 +29,7 @@ paths 每个任务恰好一项，task 用 dispatch.json 的 id。steps 按依赖
 gap 仅可为 null（有新证据、反例引用且无缺口），或 ["external","缺口及最小验证"]，或 ["search","尚可静态调查的缺口"]。
 search 会暂停高级复审。未找到反证依据时 counter 可用空数组，但须写明查过什么并报告 gap。
 checks 可空，最多 8 项。每项 {{"task":1,"expr":["sub",[1,12,"45"],[2,8,"17"]],"basis":1,"meaning":"操作数含义及公式为何适用"}}。
-basis 是本任务给出运算依据的引用号。数字叶为 [引用号,原文件行号,"原文无符号十进制或0x数字"]。
+basis 是本任务给出运算依据的引用号。数字叶为 [引用号,原文件行号,"原文带符号整数、十六进制、小数或分数"]。
 只能用本任务路径或反证中的数字，不可借用无关同值常量。二元操作 add sub mul div mod and or xor eq lt shl shr，最多四层。
 每条说明限 120 字符。新增原文、路径和计算合计不超过 {budget.delta} 字符，优先短原文。"""
 
@@ -174,6 +174,8 @@ def attach(packet, raw, audit, budget):
     delta = data["delta"]
     delta["paths"] = raw["paths"]
     for c, info in zip(delta["calculations"], raw["checks"]):
+        if c.get("status") == "skipped":
+            continue
         c.update(basis=info["basis"], meaning=info["meaning"])
     size = len(compact(delta))
     require(size <= budget.delta, f"E3 增量 {size}/{budget.delta} 字符，拒绝截断")

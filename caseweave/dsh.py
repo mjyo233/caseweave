@@ -9,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import agents, flow, handoff, quick
+from . import agents, flow, handoff, quick, routing
 from .core import Book, require
 
 ENGINES = ("codex", "claude")
@@ -83,7 +83,9 @@ def handle(book, config, request, receive, emit):
     key = request.get("ticket", pin)
     require(not pin or key == pin, "此测试环境仅允许绑定票")
     with book.tx() as c:
-        if key is None and "ticket" not in request:
+        if config.get("session"):
+            key = routing.review_ticket(book, c, config, key)
+        elif key is None and "ticket" not in request:
             pending = c.execute("""SELECT r.id FROM requests r JOIN packets p ON p.id=r.id
                 WHERE project=? AND p.kind='d2' AND status='pending' LIMIT 2""",(project,)).fetchall()
             require(len(pending) == 1, "没有唯一待审票，请提供完整票号")
@@ -91,6 +93,8 @@ def handle(book, config, request, receive, emit):
         require(isinstance(key, str) and re.fullmatch("[0-9a-f]{32}", key), "需要完整票号")
         r = book.get(c, key, project)
         card = inspect(book, c, r, config)
+        if config.get("session"):
+            routing.binding(c, config, card["investigation"])
         remaining = book.budget(c)["remaining"]
         if r["status"] == "pending":
             book.event(c, key, "DSH Web", "请求人工选择", card["digest"])
@@ -120,6 +124,8 @@ def handle(book, config, request, receive, emit):
             if status == "continue" else "本次未批准。保留报告，停止，不重试。"))
 
     def unchanged(c, row):
+        if config.get("session"):
+            routing.binding(c, config, card["investigation"])
         require(inspect(book, c, row, config) == card, "审批材料已变化")
         binary = shutil.which(action)
         require(binary and Path(binary).resolve() == clients[action], "客户端已变化")
@@ -133,15 +139,32 @@ def handle(book, config, request, receive, emit):
 
 def serve(profile):
     def read():
-        line = sys.stdin.buffer.readline(1025)
-        return json.loads(line) if line and len(line) <= 1024 else None
+        limit = 8 * 1024 * 1024
+        line = sys.stdin.buffer.readline(limit + 1)
+        if len(line) > limit:
+            routing.reject("oversize", "单次消息超过 8 MiB，请将证据分批提交。")
+        return json.loads(line) if line else None
 
     try:
         config = json.loads(Path(profile).read_text(encoding="utf8"))
-        os.environ["PATH"] = config["path"]
+        require((Path(config["home"]) / "cases.sqlite3").is_file(), "账本不存在")
         book = Book(config["home"])
         book.limit = min(book.limit, config["limit"])
-        send(handle(book, config, read(), read, send))
+        request = read()
+        if config.get("multi"):
+            config = routing.context(book, config, request)
+            if request["op"] != "review":
+                send(routing.investigation(book, config, request["op"], request["args"]))
+                return
+            request = request["args"]
+        with book.tx() as c:
+            roots = [Path(r[0]) for r in c.execute("SELECT root FROM projects")]
+        os.environ["PATH"] = os.pathsep.join(
+            p for p in config["path"].split(os.pathsep)
+            if os.path.isabs(p) and not any(Path(p).resolve().is_relative_to(root) for root in roots))
+        send(handle(book, config, request, read, send))
+    except routing.RouteError as exc:
+        send(dict(status=exc.status, action=str(exc)))
     except (BrokenPipeError, EOFError):
         return
     except Exception:

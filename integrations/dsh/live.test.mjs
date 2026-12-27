@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import { register } from './live.mjs'
 
 const ticket = 'a'.repeat(32)
-function setup(answer) {
+function setup(answer, config = { workspace: process.cwd() }) {
   const writes = []
   const agent = { session: {} }
   const ctl = new AbortController()
-  const state = { cwd: process.cwd(), remote: false, ctl, writes }
+  const state = { agent, cwd: process.cwd(), remote: false, ctl, writes }
   const ctx = {
     workingDirectory: { get: () => state.cwd, host: () => state.remote },
     tools: { register: spec => { state.tool = spec } },
@@ -19,7 +19,7 @@ function setup(answer) {
   const offer = { model: 'test', cents: 125 }
   const preview = { status: 'preview', nonce: 'test', ticket, digest: 'abc', offers: { codex: offer, claude: offer },
     project: 'project', issue: 'issue', evidence: 4, checks: 2, chars: 777, questions: ['Why?'], remaining: 225 }
-  register(ctx, { workspace: process.cwd() }, () => ({
+  register(ctx, config, () => ({
     send(data) { writes.push(data) },
     async read() { return writes.length === 1 ? preview : { status: writes[1].choice, answer: 'response' } },
     close() { state.closed = true },
@@ -81,4 +81,48 @@ test('only one open card per agent', async () => {
   })
   assert.equal((await s.run()).status, 'codex')
   assert.equal(s.writes.length, 2)
+})
+
+test('one plugin routes the native investigation tools by trusted session and current directory', async () => {
+  const tools = new Map()
+  const writes = []
+  const wd = { get: s => s.cwd, host: () => null }
+  const ctx = { tools: { register: spec => tools.set(spec.name, spec) }, workingDirectory: wd }
+  register(ctx, { multi: true }, () => ({
+    send(data) { writes.push(data) },
+    async read() { return { phase: 'observe' } },
+    close() {},
+  }))
+  assert.equal(tools.size, 4)
+  const run = async (name, args, cwd = process.cwd(), id = 'alpha') => JSON.parse(
+    await tools.get('caseweave_' + name).execute(args, {
+      agent: { session: { id, cwd } }, signal: new AbortController().signal,
+    }))
+  await run('start_investigation', { issue: 'A', question: 'why?' })
+  await run('advance_investigation', { revision: 0, data: { note: 'observed' } })
+  await run('recover_draft', {}, '/', 'beta')
+  await run('review', {}, '/', 'beta')
+  assert.deepEqual(writes.map(w => [w.op, w.session, w.workspace]), [
+    ['start', 'alpha', process.cwd()], ['advance', 'alpha', process.cwd()],
+    ['recover', 'beta', '/'], ['review', 'beta', '/'],
+  ])
+  for (const key of ['session', 'workspace', 'project', 'engine', 'approved', '__proto__']) {
+    assert.equal((await run('start_investigation', { [key]: 'other' })).status, 'invalid_arguments')
+  }
+  assert.equal(writes.length, 4)
+})
+
+test('a session switch during approval cancels even at the same root', async () => {
+  const s = setup((select, state) => { state.agent.session.id = 'different'; return [select(2)] })
+  assert.equal((await s.run()).status, 'cancelled')
+  assert.equal(s.writes[1].choice, 'cancel')
+})
+
+test('pinned replay explains which folder to open without touching the bridge', async () => {
+  const s = setup(assert.fail, { replay: true, workspace: process.cwd() })
+  s.cwd = '/'
+  const result = await s.run()
+  assert.equal(result.status, 'wrong_workspace')
+  assert.ok(result.action.includes(process.cwd()))
+  assert.equal(s.writes.length, 0)
 })

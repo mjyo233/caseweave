@@ -15,9 +15,48 @@ python3 -m venv .cw-venv &&
 .cw-venv/bin/python -I -c 'from caseweave import flow; from importlib.metadata import version; print(version("caseweave"))'
 ```
 
-应打印 0.3.4。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
+应打印 0.3.5。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
 
-## 2. 注册项目并生成连接配置
+## 多项目日常使用（v0.3.5）
+
+适合在一个 DSH Web 中来回切换多个本地工程。完成第 1 节后，按下面的方式注册并一次性加载原生补丁。第 2、3 节的逐项目 MCP 配置用于旧模式，在新模式下请停用旧 Caseweave MCP 和模拟插件，避免模型选到固定项目的工具。原生工具直接复用 Python 调查、证据校验和 D2 账本逻辑，不接管其他 MCP 服务。
+
+### Linux
+
+在可信的仓库副本中执行，保留仓库和输出目录。将示例路径换为授权工程根目录。已注册项目跳过 add。自定义账本时 add 和 prepare 都指定同一 `--home`。同一账本的项目共享每月预留和已登记支出，默认 300 美元。不同账本互不合并。
+
+```bash
+cd ~/dev/caseweave &&
+.cw-venv/bin/caseweave add graphics /work/graphics &&
+.cw-venv/bin/caseweave add desktop /work/desktop &&
+dst="$(mktemp -d "$HOME/cw-host-XXXXXXXX")" &&
+.cw-venv/bin/python -I integrations/dsh/prepare.py --all-projects \
+  --output "$dst/host" --codex-model gpt-6-astra --usd 3 &&
+dsh web --patch "$dst/host/live.patch.yml"
+```
+
+首次启用或升级时先关闭旧 DSH 服务。日后沿用打印的启动命令。新增工程只需在同一账本 `caseweave add` 一次，随后在 DSH 打开该工程并新建对话，无需重新生成补丁或重启服务。旧版生成的补丁含插件副本，单独更新仓库不会升级已经加载的插件。
+
+### Windows DSH 与 WSL
+
+使用 WSL 内的 Python 和 CLI，先在 WSL 注册 Windows 工作区实际对应的路径，如 `/mnt/d/work/graphics`。准备命令将 `dst` 设为 Windows 用户目录下的独立目录（例如 `mktemp -d /mnt/c/Users/你的用户名/cw-host-XXXXXXXX`），并加 `--windows`。在 Windows 运行打印的 `dsh web --patch`。只接受当前发行版能往返转换的实际路径，尽量使用盘符路径。此操作无需把 Windows PATH 注入 Linux。
+
+### 在聊天里使用
+
+- 打开已注册的根目录，新建对话说「用 Caseweave 调查 ISSUE.md」。原生工具依次为 `caseweave_start_investigation`、`caseweave_advance_investigation`，可用 `caseweave_recover_draft` 恢复草稿。调查完成后用 `caseweave_review` 请求人工选择。高级客户端只接收冻结 D2 简报，审批与费用边界见第 5 节。
+- 同一对话恢复时说「继续 Caseweave 调查」或「复审这次调查」。首次成功启动或显式打开本项目 D2 时，账本将 DSH 会话 ID 的摘要绑定到项目与调查。无参数复审使用该调查的票，已完成只读回传，绝不按最近一张票猜测。若只想本地调查，明确说明「仅本地」。
+- 一个对话对应一个工单。切项目或换工单时打开对应根目录并新建对话。新对话可说「用 Caseweave 恢复工单 ABC-123」或指定完整 D2 票号。同一项目内工单号必须能唯一识别目标。绑定防止误路由，不能替代本机账号权限隔离。
+- 原生多项目模式只暴露上述四个工具。其他 MCP 接口如分支合并、手动验证仍按第 2、3 节单项目方式接入。原生模式不支持 SSH 远程工作区，不能在工作区之间搬运聊天记录。
+
+| 返回状态 | 本人操作 |
+|---|---|
+| `unregistered_workspace` | 打开已注册根目录，不要选父级或子目录。新工程先在当前账本注册。 |
+| `session_mismatch` | 回到原会话，或在目标工程新建对话。 |
+| `unbound_session` / `ticket_mismatch` | 按当前项目工单号恢复，或检查完整 D2 票号。 |
+| `not_ready` | 当前工单尚无 D2，检查综合或本地未决报告。 |
+| `wrong_workspace` / `path_mismatch` | 核对本地根目录与发行版。独立测试按提示打开指定目录，单项目补丁不自动扩展授权范围。 |
+
+## 2. 单项目注册与连接配置
 
 ### Linux 原生（包括 DSH 本身在 WSL 中运行）
 
@@ -78,13 +117,13 @@ Windows 方式使用 C:\Windows\System32\wsl.exe 和当前 WSL 发行版，携�
 - 如果当前 DSH 版本未注入服务器指令，在项目级常驻指令中一次性加入「用户要求 Caseweave 调查时，先调用本项目 start_investigation，按 next 连续调用 advance_investigation，综合后按 next 提供原生复审选择，禁止代批。」若工具列表都没有，先排查服务器和项目启用范围。
 - 日常可说「用 Caseweave 调查这次启动失败」或「用 Caseweave 查这份报告，只要本地结果」。需要继续时说「继续 Caseweave 工单 SAMPLE-01」。新调查使用新编号，避免意外复用已关闭的目标。
 
-## 5. 在聊天窗口批准一次真实 D2（v0.3.4）
+## 5. 在聊天窗口批准一次真实 D2
 
 原生插件通过 DSH Host 的单选卡片征求决定。MCP 仍只管理调查，不能批准。无需启动 Caseweave Web 或开放新端口。旧的 `caseweave_review_demo` 只处理模拟数据，勿同时载入。
 
-### 日常项目
+### 单项目 MCP 配合原生复审
 
-先按上文升级 MCP，确保账本和项目相同。在可信的仓库副本运行以下命令，保留此副本以及生成的目录。若使用自定义账本，两个命令均需指定相同的 `--home`。CLI 需要在当前环境已登录。准备命令只检测 PATH，无法确认账户、路由或额度。
+多项目模式已包含复审，请勿再加载单项目补丁。使用单项目模式时先按上文升级 MCP，确保账本和项目相同。在可信的仓库副本运行以下命令，保留此副本以及生成的目录。若使用自定义账本，两个命令均需指定相同的 `--home`。CLI 需要在当前环境已登录。准备命令只检测 PATH，无法确认账户、路由或额度。
 
 ```bash
 cd ~/dev/caseweave &&
@@ -116,6 +155,16 @@ CASEWEAVE_CENTS=300 python3 -I integrations/dsh/prepare.py \
 ```
 
 使用完整的调查 ID 和含 cases.sqlite3 的原目录。只读提取已完成调查的快照和步骤，从冻结原文重算，要求重建简报与原 D2 完全一致。新调查和新票均重新编号，不复制旧复审答复、授权、费用、会话或草稿。来源不唯一、简报变化或目标已存在时停止。检查新账本目录中的 D2.prompt.txt。测试票锁定在新工作区，向 DS 说「仅调用一次 caseweave_review，不传参数，不重新调查，等我选择后汇总复审结果」。一次准备只生成一张票，断线后沿用原补丁。测试账本独立计数，不共享原账本月限额，实际费用仍计入同一供应商账户。
+
+新建独立测试的工作区名包含项目名、D2 和随机后缀，旧测试仍沿用原路径。若之前已生成独立测试票，在仓库副本执行下列命令恢复补丁。将 TEST_HOME 设为原测试账本目录，输出目录必须是新的。Windows DSH 需要将输出放在 Windows 本机并加 `--windows`。
+
+```bash
+dst="$(mktemp -d)" &&
+CASEWEAVE_CENTS=300 python3 -I integrations/dsh/prepare.py --resume-test \
+  --home "$TEST_HOME" --output "$dst/host" --codex-model gpt-6-astra --usd 3
+```
+
+恢复只为原票生成配置，不创建新票、不修改审批状态。只接受一个项目、一张 D2 且有只读复用记录的测试账本。保留原工作区和账本，打开打印的准确目录。测试补丁在错误工作区会将预期的测试路径作为工具提示回传到 DSH。不要在敏感对话中加载测试插件。
 
 ## 6. 终端快速复审（可选，无需开端口）
 

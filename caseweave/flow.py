@@ -76,13 +76,15 @@ def view(key, question, state):
     return result
 
 
-def start(book, project, issue, question):
+def start(book, project, issue, question, *, bind=None):
     valid(issue)
     book.root(project)
     with book.tx() as c:
         old = load(book, c, project, issue)
         if old:
             require(not question or question.strip() == old[1], "已有不同目标，留空 question 恢复或换新 issue")
+            if bind:
+                bind(c, old[0])
             result = view(*old)
             if result.get("ticket"):
                 ticket = result["ticket"]
@@ -102,6 +104,8 @@ def start(book, project, issue, question):
                      VALUES(?,?,?,?,'',?,?,'investigating','investigate','[]','DSH')""",
                   (key, project, issue, question.strip(), question.strip(), now()))
         handoff.remember(c, key, "investigation", state)
+        if bind:
+            bind(c, key)
         book.event(c, key, "Caseweave", "启动调查", question)
         return view(key, question.strip(), state)
 

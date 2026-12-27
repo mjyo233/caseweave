@@ -1,4 +1,4 @@
-"""Build a private project-specific DSH patch. Also used as the isolated Host entry point."""
+"""Build a private single- or multi-project DSH patch. Also used as the isolated Host entry point."""
 import argparse
 import json
 import os
@@ -74,21 +74,32 @@ def prepare(args):
         require(re.fullmatch("[0-9a-f]{32}", args.replay), "需要完整调查 ID")
         matches = [item for path in args.source if (item := load_source(path.expanduser(), args.replay))]
         require(len(matches) == 1, "请指定唯一含原调查的 --source 账本目录")
-        workspace = out / "project"
+        workspace = out / ("CW-" + valid(matches[0][0]["project"]) + "-D2-" + secrets.token_hex(3))
         workspace.mkdir(parents=True, mode=0o700)
         book = Book(home)
         project, pin = replay(book, workspace, matches[0])
         print("独立测试票", pin, "简报", home / "D2.prompt.txt")
     else:
-        project = valid(args.project)
         require((home / "cases.sqlite3").is_file(), "请先注册项目")
         book = Book(home)
-        workspace = book.root(project)
-        require(not out.is_relative_to(workspace), "插件须放在项目目录外")
+        with book.tx() as c:
+            roots = [Path(r[0]) for r in c.execute("SELECT root FROM projects")]
+            if args.resume_test:
+                rows = c.execute("""SELECT r.id,r.project FROM requests r JOIN packets p ON p.id=r.id
+                    WHERE p.kind='d2'""").fetchall()
+                require(len(rows) == len(roots) == 1 and
+                        c.execute("SELECT 1 FROM events WHERE action='只读复用调查'").fetchone(),
+                        "仅能恢复独立复用测试账本")
+                pin, args.project = rows[0]
+                print("沿用独立测试票", pin)
+        require(not any(out.is_relative_to(root) for root in roots), "插件须放在项目目录外")
+        project = None if args.all_projects else valid(args.project)
+        workspace = book.root(project) if project else None
         out.mkdir(parents=True, mode=0o700)
     # Save only executable search directories, never a shell script, credentials or full environment.
-    paths = [p for p in os.get_exec_path() if os.path.isabs(p) and not Path(p).resolve().is_relative_to(workspace)]
-    config = dict(project=project, root=str(workspace), home=str(home), pin=pin,
+    paths = [p for p in os.get_exec_path() if os.path.isabs(p) and (not workspace or not Path(p).resolve().is_relative_to(workspace))]
+    config = dict(project=project, root=str(workspace) if workspace else None, home=str(home), pin=pin,
+                  multi=args.all_projects, windows=args.windows, output=str(out),
                   path=os.pathsep.join(paths), limit=book.limit, reserve=args.usd,
                   models={"codex": args.codex_model, "claude": args.claude_model})
     profile = home / ("host-" + secrets.token_hex(8) + ".json")
@@ -97,14 +108,16 @@ def prepare(args):
     if args.windows:
         cmd = [r"C:\Windows\System32\wsl.exe", "-d", os.environ["WSL_DISTRO_NAME"],
                "--cd", str(home), "--exec", *cmd]
-    settings = dict(command=cmd[0], args=cmd[1:], workspace=windows_path(workspace) if args.windows else str(workspace))
+    settings = dict(command=cmd[0], args=cmd[1:], multi=args.all_projects, replay=bool(pin))
+    if workspace:
+        settings["workspace"] = windows_path(workspace) if args.windows else str(workspace)
     shutil.copyfile(HERE / "live.mjs", out / "live.mjs")
     (out / "start.mjs").write_text(
         "import { register } from './live.mjs'\nexport { name, inject } from './live.mjs'\n"
         "export function apply(ctx) { register(ctx, " + json.dumps(settings) + ") }\n", encoding="utf8")
     patch = out / "live.patch.yml"
     patch.write_text("- insert:\n    - id: caseweave-live\n      name: ./start.mjs\n", encoding="utf8")
-    print("DSH 工作区", settings["workspace"])
+    print("DSH 工作区", settings.get("workspace", "按当前会话动态匹配此账本的项目根目录"))
     print('dsh web --patch "' + (windows_path(patch) if args.windows else str(patch)) + '"')
     print("账本", home, "月限额（美分）", book.limit, "PATH 检测",
           [e for e in dsh.ENGINES if shutil.which(e, path=config["path"])])
@@ -118,6 +131,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--project")
+    group.add_argument("--all-projects", action="store_true", help="按当前 DSH 工作区路由到同一账本的已注册项目")
+    group.add_argument("--resume-test", action="store_true", help="为已有的独立测试账本重新生成补丁，保留原票")
     group.add_argument("--replay", help="已有 D2 的完整调查 ID，创建全新测试环境")
     parser.add_argument("--source", type=Path, nargs="+", help="原账本目录，可传多个候选")
     parser.add_argument("--home", type=Path, default=Path("~/.local/state/caseweave"))

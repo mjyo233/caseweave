@@ -622,7 +622,7 @@ def execute(out, win, check, order, model):
     results = {}
     try:
         run = (windows.run(win, True) if check else
-               checkpoint.run(out, win, "DS", checkpoint.PRIMARY))
+               checkpoint.run(out, win, "DS", checkpoint.PRIMARY, known=manifest))
     except subprocess.TimeoutExpired as err:
         stats, _ = summarize((err.stdout or b"").decode("utf8", errors="replace"), True)
         results["DS"] = dict(**stats, status="timeout")
@@ -1653,6 +1653,7 @@ def restore(
             **({"budget": vars(budget)} if order in DISPATCH_ARMS else {}),
             "codex": version,
             "dsh": meta.get("dsh"),
+            **({"investigation": meta["investigation"]} if meta.get("investigation") == "staged-v1" else {}),
             "source_review_status": previous["status"] if reused else None,
             "model": model,
             "effort": "medium",

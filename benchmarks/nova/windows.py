@@ -1,6 +1,9 @@
 """Run Windows DSH from WSL without handling credentials in Python."""
 
 import base64
+from contextvars import ContextVar
+import selectors
+import time
 import os
 import json
 import shutil
@@ -44,11 +47,59 @@ def deadline():
     return seconds or None
 
 
-def ps(code, timeout=2700):
+observer = ContextVar("nova_dsh_observer", default=None)
+
+
+def streaming(args, timeout, callback, **options):
+    """Drain both pipes. Feed stdout records before the process finishes."""
+    deadline_at = time.monotonic() + timeout if timeout else None
+    data = {"stdout": bytearray(), "stderr": bytearray()}
+    offsets = dict.fromkeys(data, 0)
+    with subprocess.Popen(args, **options) as proc, selectors.DefaultSelector() as pipes:
+        for channel in data:
+            pipes.register(getattr(proc, channel), selectors.EVENT_READ, channel)
+        try:
+            while pipes.get_map():
+                wait = None if deadline_at is None else deadline_at - time.monotonic()
+                if wait is not None and wait <= 0:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                for key, _ in pipes.select(wait):
+                    channel = key.data
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        pipes.unregister(key.fd)
+                    buf = data[channel]
+                    pos = len(buf)
+                    buf.extend(chunk)
+                    while offsets[channel] < len(buf):
+                        end = buf.find(b"\n", pos)
+                        if end < 0 and chunk:
+                            break
+                        pos = end+1 if end >= 0 else len(buf)
+                        line = buf[offsets[channel]:pos].decode("utf8","replace")
+                        offsets[channel] = pos
+                        try:
+                            callback(channel, line)
+                        except OSError:
+                            print("DS 诊断写入失败", flush=True)
+            proc.wait(timeout=None if deadline_at is None else max(0,deadline_at-time.monotonic()))
+        except BaseException as exc:
+            proc.kill()
+            if isinstance(exc, subprocess.TimeoutExpired):
+                exc.output = bytes(data["stdout"])
+                exc.stderr = bytes(data["stderr"])
+            raise
+        return subprocess.CompletedProcess(args, proc.returncode,
+            data["stdout"].decode("utf8","replace"),data["stderr"].decode("utf8","replace"))
+
+
+def ps(code, timeout=2700, *, stream=False):
     cmd = base64.b64encode((PS + code).encode("utf-16le")).decode()
     launcher = powershell()
     try:
-        return subprocess.run(
+        callback = observer.get() if stream else None
+        run = subprocess.run if callback is None else streaming
+        return run(
             [launcher, "-NoProfile", "-NonInteractive", "-EncodedCommand", cmd],
             cwd="/mnt/c" if Path("/mnt/c").is_dir() else None,
             stdout=subprocess.PIPE,
@@ -56,6 +107,7 @@ def ps(code, timeout=2700):
             encoding="utf8",
             errors="replace",
             timeout=timeout,
+            **({"callback": callback} if callback else {}),
         )
     except OSError as exc:
         raise ValueError(
@@ -115,6 +167,6 @@ $opts=@('--profile','headless','--patch',$patch,'--permission-mode','workspace-w
         + r"""
 Get-Content -LiteralPath (Join-Path $root 'job.txt') -Encoding UTF8 -Raw | & $launcher @opts -
 exit $LASTEXITCODE
-""", timeout=deadline()
+""", timeout=deadline(), stream=True
     )
     return r

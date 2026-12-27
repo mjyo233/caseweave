@@ -323,3 +323,25 @@ Windows DSH 的调查、清单补生成、补证和审核默认每次最长 1080
 ```
 
 同名批次跳过已启动题目。coverage_audit.py 只统计异常屏端键与桥接记录的唯一配对，不能据此判断根因正确。按题记录证据、定位和未观测环节，并单独记录模型用量。
+
+## 长调查与断点续查（实验，D2）
+
+普通单次调查与分阶段调查均在 checkpoints/阶段 下记录 events.jsonl 和 index.json。前者是逐行操作摘要，后者附 diagnostics，包含步骤、失败工具数、最近 16 次失败的类别、错误分类和上下文预警。只识别支持的 DSH 事件，未知类别保留 unknown。诊断不记录原始 stderr、参数、思考、模型文本或工具返回正文。导出包包含去掉工作路径的索引。原始交付物、final.txt 与本机检查点仍可能含敏感信息。trail.jsonl 只在工具请求有可匹配题包的相对路径时产生，路径并不证明读取成功。
+
+默认用单步 inputTokens、cacheReadTokens 和 cacheWriteTokens 的和估算压力，缺少这些数据时才参考 totalTokens。NOVA_CONTEXT_WARN 默认 150000，按客户端计数口径调整。估算可能与服务端上下文不同，累计用量不代表窗口大小。首次越线立即保存已有文件并告警，阶段调查另提示客户端尽快交付。该提示需要客户端配合，事件被缓冲或没有 usage 时可能延迟或缺失。不会因预警强杀 DSH，也不会把它记为已证实的溢出。
+
+独立入口 staged.py 适用于 R01 起的题包，不改变 batch.py 的单次基线。只预览请去掉 --run。以下命令仅调查，最多四次 DSH，不调用 Codex。
+
+```bash
+.nova-venv/bin/python benchmarks/nova/staged.py --case R17 --run
+```
+
+1. observe 记录异常与对照。trace 查实际路径。challenge 查反例和缺口。每轮新建工作区和客户端进程，交付 milestone.json，核验题包、路径、行号和锚点。每轮 1–8 段，合计最多 5000 字符。完整笔记保存在本地，下一轮每份笔记带前 2400 字及省略字数，传递全部核验摘录。未证明引用与结论语义一致。
+2. synthesis 只读工单、汇总材料和冻结引用，不复制工程。输出报告与复核问题。Nova 离线重建 D2 输入。默认打印后续单次复审命令。在首次或恢复命令上显式追加 --review 可在通过后自动发起一次 gpt-6-astra medium 复审。复审失败可对调查目录使用 --from-ds，不需要重复调查。
+3. 阶段退出即停。使用下面的命令指定失败目录，新目录重新核验已完成阶段并跳过。当前未完成阶段重新开始，尽量带入经原文核验的失败草稿和最近尝试访问的文件名。无已写文件时无法恢复模型内部状态。旧单次任务没有 progress.json，无法直接转换。原目录保留。不要并发续跑同一来源。
+
+```bash
+.nova-venv/bin/python benchmarks/nova/staged.py --case R17 --resume ~/.local/state/caseweave-bench/nova-XXXXXXXX --run
+```
+
+progress.json 保存按阶段的用量和成功里程碑摘要。合计包括本次及继承的已记录失败尝试，未完成采样时查看 observed。系统突然关机可能缺少最后一次用量。每次 DSH 调用独立应用 NOVA_DSH_TIMEOUT。run.json 的 investigation 为 staged-v1，应与单次冷启动分开统计。

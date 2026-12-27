@@ -12,6 +12,7 @@ import threading
 import time
 
 import windows
+import diagnostics
 
 PRIMARY = ("ds-report.md", "ds-refs.json", "ds-review.json")
 HINT = """
@@ -128,35 +129,46 @@ def category(stderr, stdout):
         if isinstance(e, dict) and e.get("type") in ("error", "failure"):
             errors.append(line)
     text = "\n".join(errors)
-    for reason, pattern in (
-        ("context_limit", r"context[_ ]length[_ ]exceeded|maximum context length|context window exceeded"),
-        ("credentials", r"MISSING_CREDENTIAL|\b401\b|\b403\b"),
-        ("rate_limit", r"\b429\b|rate limit"),
-        ("permission", r"sandbox|permission denied"),
-        ("timeout", r"timed out|timeout"),
-    ):
-        if re.search(pattern, text, re.I):
-            return reason
-    return "unknown"
+    return diagnostics.classify(text)
 
 
-def run(out, win, stage, names, interval=5):
+def run(out, win, stage, names, interval=5, *, known=()):
     store = Store(out, win/"testbed", stage, names)
     stop = threading.Event()
+
+    lock = threading.Lock()
+
+    def snapshot():
+        with lock:
+            store.poll()
+
+    def pressure():
+        snapshot()
+        if "milestone.json" in names:
+            # A cooperative signal, never stop a writer in mid-update.
+            with (store.work/"context-warning.txt").open("x") as f:
+                f.write("请立即提交当前可核验部分，标明未决项，结束本阶段。")
+
+    monitor = diagnostics.Monitor(store.root, pressure, known)
 
     def backup():
         while not stop.wait(interval):
             try:
-                store.poll()
+                snapshot()
             except OSError as exc:
                 print("检查点写入失败", exc.errno, flush=True)
 
     thread = threading.Thread(target=backup, daemon=True)
+    token = windows.observer.set(monitor)
     thread.start()
     state, output = "interrupted", None
     try:
         proc = windows.run(win, False)
         output = proc.stdout
+        for channel, stream in (("stdout", output), ("stderr", proc.stderr)):
+            if channel not in monitor.channels:
+                for line in (stream or "").splitlines():
+                    monitor(channel, line)
         state = "failed" if proc.returncode else "returned"
         store.info["exit"] = proc.returncode
         if proc.returncode:
@@ -166,10 +178,14 @@ def run(out, win, stage, names, interval=5):
         state, output = "timeout", exc.stdout
         raise
     finally:
+        windows.observer.reset(token)
         stop.set()
         thread.join()
         store.info["state"] = state
-        store.poll()
+        store.info["diagnostics"] = monitor.summary()
+        if store.info.get("category") == "unknown":
+            store.info["category"] = monitor.reason
+        snapshot()
         store.finish(output)
         store.update()
         print("DS 本地存档", store.root, list(store.info["latest"]), flush=True)

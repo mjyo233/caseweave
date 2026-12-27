@@ -186,12 +186,14 @@ class Book(handoff.Investigation):
             FROM requests WHERE month=?""",(month,)).fetchone()
         return dict(month=month,paid=paid,held=held,remaining=self.limit-paid-held,limit=self.limit)
 
-    def decide(self,key,action,amount=0,note="",scope="brief",model=""):
+    def decide(self,key,action,amount=0,note="",scope="brief",model="",*,guard=None):
         require(type(amount) is int and 0<=amount<=100000000 and isinstance(note,str) and len(note)<=2000,"金额或备注无效")
         with self.tx() as c:
             r=self.get(c,key)
             if action in ("codex","claude"):
                 require(r["status"]=="pending","已处理，拒绝重复执行")
+                if guard is not None:
+                    guard(c, r)  # Revalidate the exact DSH preview inside this write lock.
                 require(scope in ("brief","workspace"),"未知范围")
                 require(isinstance(model,str) and (not model or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:-]{0,119}",model)),"模型 ID 格式不正确")
                 if handoff.metadata(c,key).get("kind") in ("blind", "d2"):

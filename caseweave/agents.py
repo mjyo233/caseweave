@@ -1,4 +1,4 @@
-"""MCP only queues requests. Local Web or terminal approval starts a CLI."""
+"""MCP only queues requests. DSH card, local Web or terminal approval starts a CLI."""
 import json
 import re
 import subprocess
@@ -7,19 +7,20 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Literal
-from pydantic import BaseModel, Field
 
 from .core import require
 from . import flow
 
-class Source(BaseModel):
-    file: str = Field(description="项目内的 UTF-8 文件相对路径")
-    start: int = Field(ge=1,description="起始行，含本行")
-    end: int = Field(ge=1,description="结束行，含本行，最多50行")
-    anchor: str = Field(min_length=4,description="选段内某一行连续出现的字面字符串")
-
 def serve_mcp(book,project):
     from mcp.server.fastmcp import FastMCP
+    from pydantic import BaseModel, Field
+
+    class Source(BaseModel):
+        file: str = Field(description="项目内的 UTF-8 文件相对路径")
+        start: int = Field(ge=1,description="起始行，含本行")
+        end: int = Field(ge=1,description="结束行，含本行，最多50行")
+        anchor: str = Field(min_length=4,description="选段内某一行连续出现的字面字符串")
+
     book.root(project)
     m=FastMCP("caseweave_"+project, log_level="WARNING",
               instructions=f"项目 {project}。"+flow.INSTRUCTIONS)
@@ -42,7 +43,7 @@ def serve_mcp(book,project):
     @m.tool()
     def advance_investigation(issue:str, revision:int, data:Any)->dict[str,Any]:
         """提交当前阶段 data 对象（字段见 next、protocol）。先存原稿，按返回的新 revision 继续。
-        accepted=false 时仅修正这一步。done 时交付结论、限制、票号，停下等待用户。"""
+        accepted=false 时仅修正这一步。done 时按 next 交付结论、限制和票号。仅用户在原生卡片中可选择付费复审。"""
         return instructions(flow.advance(book, project, issue, revision, data))
 
     @m.tool()
@@ -155,7 +156,8 @@ def execute(book,key):
                 event=json.loads(raw)
                 require(not event.get("is_error") and event.get("subtype")=="success","未正常完成")
                 text,sid=event["result"],event["session_id"]
-                usage={"claude_session_total_usd_estimate":event.get("total_cost_usd")}
+                usage={"claude_session_total_usd_estimate":event.get("total_cost_usd"),
+                       "claude_usage":event.get("usage")}
             require(isinstance(sid,str) and sid and sid==r.get("previous",sid) and text.strip(),"输出或会话异常")
             book.finish(key,text,sid if r["scope"]=="workspace" else "",json.dumps(usage,ensure_ascii=False,indent=2))
     except Exception as exc:

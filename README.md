@@ -4,17 +4,19 @@
 
 Caseweave 是一个本地、单用户的多项目调查工作台。你在 DSH Web 里继续拆题、查材料和验证。需要第二种判断时，可以直接在本机审计页选取分支、指定 Codex 或 Claude Code 和模型 ID，预览请求后再决定是否调用。也可以由 DSH 提议，你来批准或退回。软件排障、实验解读、架构比较、论文论证都可以使用相同的记录方式。
 
-0.3.3 是适用于 Linux / WSL2 的原型。项目名为暂定名称。没有云同步、自动付费循环或远程多用户服务。
+0.3.4 是适用于 Linux / WSL2 的原型。项目名为暂定名称。没有云同步、自动付费循环或远程多用户服务。
 
-## DSH Web 原生交互原型
+## DSH Web 聊天内复审
 
-[聊天内选择与模拟复审实测指南](integrations/dsh/README.md) · 通过一次性 `--patch` 加载，不依赖 Python 或 MCP。仅使用内置样例，选择 Codex / Claude Code 后模拟返回结果，不执行真实复审。正式 D2 仍由终端或审计页批准。
+[真实复审接入与隔离测试](docs/DSH-WEB.md) · 通过本机生成的 DSH Host 补丁，在聊天内选择并批准一次 Codex 或 Claude Code。真实 D2 答复自动回到当前对话。也可让 DS 继续核查，或结束并保留报告。只使用 MCP 时保留原终端和审计页流程。
+
+[聊天内选择与模拟复审实测指南](integrations/dsh/README.md) · 通过一次性 `--patch` 加载，不依赖 Python 或 MCP。仅使用内置样例，选择 Codex / Claude Code 后模拟返回结果，不执行真实复审。
 
 ## 一句话启动调查
 
-先看 [DSH Web 接入与验收指南](docs/DSH-WEB.md)。Linux 下注册项目后用 `caseweave config gfx` 生成本机 stdio 配置。仅当 Windows DSH 连接 WSL 时追加 `--windows`。接入后直接说「用 Caseweave 调查这次超时」。MCP 引导取证、因果追踪、反证、综合，先存原稿再校验。默认生成 D2 独立复审待审批票，由用户在终端或本机审计页批准后才启动高级模型。未批准时材料只留在本地。旧版已完成调查可用 `caseweave backfill-d2 调查完整ID` 离线补建，重复执行返回原票。
+先看 [DSH Web 接入与验收指南](docs/DSH-WEB.md)。Linux 下注册项目后用 `caseweave config gfx` 生成本机 stdio 配置。仅当 Windows DSH 连接 WSL 时追加 `--windows`。接入后直接说「用 Caseweave 调查这次超时」。MCP 引导取证、因果追踪、反证、综合，先存原稿再校验。默认生成 D2 独立复审待审批票，由用户在聊天卡片、终端或本机审计页批准后才启动高级模型。未批准时材料只留在本地。旧版已完成调查可用 `caseweave backfill-d2 调查完整ID` 离线补建，重复执行返回原票。
 
-**日常复审无需端口。** 调查结束后在本人终端运行 `caseweave review`，或使用 DSH 返回的指定票命令。核对项目、问题、模型与预留后，输入 1 批准 Codex 或 2 批准 Claude Code，p 看全文，m 修改，直接回车退出。结果写回同一账本。回到 DSH 说「读取这次复审结果」即可。多个项目可以用 `caseweave review --project gfx` 筛选。首次默认客户端配置的模型及 3 美元预留，以后分项目和客户端沿用最近成功的 D2 设置。预算说明见下文。
+**终端复审同样无需端口。** 调查结束后在本人终端运行 `caseweave review`，或使用 DSH 返回的指定票命令。核对项目、问题、模型与预留后，输入 1 批准 Codex 或 2 批准 Claude Code，p 看全文，m 修改，直接回车退出。结果写回同一账本。回到 DSH 说「读取这次复审结果」即可。多个项目可以用 `caseweave review --project gfx` 筛选。首次默认客户端配置的模型及 3 美元预留，以后分项目和客户端沿用最近成功的 D2 设置。预算说明见下文。
 
 手动交接仍见 [v0.2 交接指南](docs/HANDOFF.md)。支持按原文、观察、推导、假设分层记录，独立判断、定向审查、增量复核，以及带原文引用的补证回传。下文的旧 MCP 示例仍可使用。
 
@@ -61,7 +63,7 @@ caseweave web
     args: ['-I', '-m', 'caseweave', '--home', '/absolute/state', 'mcp', 'research']
 ```
 
-Web 会话仍由 DSH 管理。不要再为同一会话启动 headless 进程。这个原型通过 MCP 交换调查节点，不能直接读取 DSH 聊天历史或自动把模型结果推回网页。
+Web 会话仍由 DSH 管理。不要再为同一会话启动 headless 进程。MCP 仅交换调查节点。原生插件通过当前工具调用回传复审意见，不读取聊天历史。
 
 ### v0.2 手动交接（使用新版引导流程时跳过）
 
@@ -108,6 +110,7 @@ Web 会话仍由 DSH 管理。不要再为同一会话启动 headless 进程。�
 ```bash
 python -m unittest discover -s tests -v
 node --check caseweave/app.js
+node --test integrations/dsh/*.test.mjs
 # 可选浏览器端冒烟测试
 python -m pip install playwright
 python -m playwright install chromium
@@ -118,7 +121,7 @@ python scripts/browser_smoke.py
 
 ## 下一阶段待办
 
-优先验证终端交接的日常使用体验。以下 v0.4 调查能力仍在规划中。
+优先验证聊天内交接的日常使用体验。以下 v0.4 调查能力仍在规划中。
 
 - [ ] 识别材料可见性和闭源调查边界，支持日志、符号和接口证据。
 - [ ] 分开记录 RCA 定位深度与可信度。

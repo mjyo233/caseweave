@@ -16,6 +16,7 @@ function audit(r){
  const ids=JSON.parse(r.inputs);
  return '<div class="panel"><b>'+kinds[m.kind]+'</b> · '+
  (m.kind==='d2'?'D2 · '+m.snapshots+' 段原文 · '+m.pivot_count+' 个关键问题 · '+r.prompt.length+' 字符'+
+ (m.selection?'<details><summary>交接范围 · 原文 '+m.snapshots+'/'+m.selection.local_sources+' · 计算 '+m.selection.check_ids.length+'/'+m.selection.local_checks+'</summary>按 D2 编号排列的本地原文编号 '+esc(m.selection.source_ids.join(', '))+'<br>本地计算编号 '+esc(m.selection.check_ids.join(', '))+'</details>':'')+
  '<p>本地调查 '+link(m.investigation)+' · 仅发送问题、原文与核算。请检查选材与措辞，临时目录不提供强隔离。</p>'+
  (r.status==='done'&&!m.answer?'<p>答复格式异常，请核查原文。</p>':''):
  m.history?'引用 '+m.snapshots+' 组原文，新增 '+m.included.length+' 项 · '+r.prompt.length+' 字符'+

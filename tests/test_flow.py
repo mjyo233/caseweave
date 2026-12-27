@@ -124,8 +124,89 @@ class FlowTests(unittest.TestCase):
         for i, data in enumerate([OBS,TRACE,CHALLENGE,dict(report="local",local_only=True)]):
             r=flow.advance(self.b,"p","B",i,data)
             self.assertTrue(r["accepted"])
-        self.assertIsNone(r["ticket"])
-        self.assertTrue(all(row["status"]=="done" for row in self.b.overview()["rows"]))
+        self.assertEqual(self.b.detail(r["ticket"])["status"],"pending")
+        with self.assertRaises(ValueError):
+            flow.backfill(self.b,self.start["investigation"])
+
+    def test_default_ticket_even_when_local(self):
+        self.prepare()
+        self.b.limit=0
+        result=self.submit(3,dict(FINAL,local_only=True))
+        packet=self.b.detail(result["ticket"])
+        self.assertIn("Are the clocks aligned?",packet["prompt"])
+        self.assertEqual(packet["status"],"pending")
+        self.assertEqual(packet["reserve"],0)
+        with self.assertRaises(ValueError):
+            self.b.decide(result["ticket"],"codex",1)
+        self.b.decide(result["ticket"],"reject",note="need evidence")
+        self.assertEqual(flow.backfill(self.b,result["investigation"])["status"],"rejected")
+        self.assertEqual(len(self.b.overview()["rows"]),2)
+
+    def legacy(self):
+        self.prepare()
+        bad=self.submit(3,dict(FINAL,report={"title":"old"},local_only=True))
+        self.assertFalse(bad["accepted"])
+        key=self.start["investigation"]
+        with self.b.tx() as c:
+            state=flow.load(self.b,c,"p","A")[2]
+            self.b.event(c,key,"DSH","原始提交",json.dumps(dict(revision=3,
+                         data=dict(reuse_draft=bad["draft"],report=FINAL["report"]))))
+            state["drafts"]["synthesis"]=c.execute("SELECT last_insert_rowid()").fetchone()[0]
+            state.update(phase="done",revision=4)
+            state["steps"]["synthesis"]=dict(report=FINAL["report"])
+            c.execute("UPDATE packets SET metadata=? WHERE id=?",(json.dumps(state),key))
+            c.execute("UPDATE requests SET status='done',reply=? WHERE id=?",(FINAL["report"],key))
+        return key
+
+    def test_backfill_accepted_draft_only(self):
+        key=self.legacy()
+        self.submit(4,dict(report="other",pivots=[]))
+        (self.root/"trial.csv").unlink()
+        with ThreadPoolExecutor(2) as pool:
+            results=list(pool.map(lambda _:flow.backfill(self.b,key),range(2)))
+        self.assertEqual(sum(x["created"] for x in results),1)
+        self.assertEqual(len({x["ticket"] for x in results}),1)
+        self.assertEqual(self.b.detail(key)["reply"],FINAL["report"])
+        detail=self.b.detail(results[0]["ticket"])
+        self.assertIn("Are the clocks aligned?",detail["prompt"])
+        self.assertNotIn("private",detail["prompt"])
+        self.assertEqual(detail["status"],"pending")
+
+    def test_corrupt_snapshot_rolls_back(self):
+        key=self.legacy()
+        with self.b.tx() as c:
+            state=flow.load(self.b,c,"p","A")[2]
+            state["steps"]["trace"]["checks"][0]["result"]=99
+            c.execute("UPDATE packets SET metadata=? WHERE id=?",(json.dumps(state),key))
+        with self.assertRaises(ValueError):
+            flow.backfill(self.b,key)
+        self.assertEqual(len(self.b.overview()["rows"]),1)
+
+    def test_split_budgets_and_remap(self):
+        (self.root/"long.log").write_text("".join(f"row={i} "+("x"*800)+"\n" for i in range(1,31)))
+        refs=[dict(file="long.log",start=i,end=i,anchor="row=") for i in range(1,31)]
+        checks=[dict(op="add",args=[[30,30,"30"],[i,i,str(i)]]) for i in range(1,20)]
+        self.assertTrue(self.submit(0,dict(OBS,sources=refs))["accepted"])
+        self.assertTrue(self.submit(1,dict(TRACE,checks=checks))["accepted"])
+        self.submit(2,CHALLENGE)
+        pivot=FINAL["pivots"][0]
+        bad=self.submit(3,dict(FINAL,pivots=[dict(pivot,refs=list(range(1,26)))]))
+        self.assertFalse(bad["accepted"])
+        result=self.submit(3,dict(FINAL,pivots=[dict(pivot,refs=[30,19])]))
+        packet=self.b.detail(result["ticket"])
+        local=self.b.detail(result["investigation"])["packet"]
+        sel=packet["packet"]["selection"]
+        self.assertEqual(len(local["sources"]),30)
+        self.assertEqual(len(local["steps"]["trace"]["checks"]),19)
+        self.assertEqual(len(sel["check_ids"]),6)
+        self.assertIn(19,sel["check_ids"])
+        self.assertLess(len(sel["source_ids"]),24)
+        self.assertLessEqual(len(packet["prompt"]),24000)
+        body=json.loads(packet["prompt"].split("\n\n")[3])
+        idx=body["pivots"][0]["refs"][0]
+        self.assertIn("row=30",body["sources"][idx-1])
+        self.assertEqual(body["checks"][-1]["args"][0],[idx,30,"30"])
+        self.assertEqual(body["checks"][-1]["result"],49)
 
     def test_race(self):
         self.prepare()

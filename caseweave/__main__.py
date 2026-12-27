@@ -44,6 +44,7 @@ def main():
     cfg=sub.add_parser("config")
     cfg.add_argument("project")
     cfg.add_argument("--windows",action="store_true",help="Windows DSH → WSL")
+    sub.add_parser("backfill-d2", help="离线补建 D2，不调用模型").add_argument("investigation")
     x=sub.add_parser("recover")
     x.add_argument("ticket")
     x.add_argument("--confirmed-stopped",action="store_true",required=True)
@@ -76,6 +77,12 @@ def main():
         print(json.dumps(dict(id=name,name="@deepseek-ai/dsh-mcp-client",
                               config=dict(serverName=name,transport="stdio",command=command,args=args)),
                          ensure_ascii=False,indent=2))
+    elif a.cmd=="backfill-d2":
+        from .flow import backfill
+        try:
+            print(json.dumps(backfill(book, a.investigation), ensure_ascii=False, indent=2))
+        except (ValueError, KeyError, TypeError) as exc:
+            ap.error(str(exc))
     elif a.cmd=="recover":
         book.finish(a.ticket,"人工确认执行已中断，需对账。",error=True)
     else:

@@ -29,6 +29,15 @@ def records(files, family, selected=None):
             token, node, suffix, *_ = line.split()
             if token != "token":
                 right[node, token, suffix] += 1
+    elif family == "Harbor":
+        for ext in [".1", ""]:
+            for line in rows("east/sink" + ext + ".log"):
+                key, mark, _ = line.split()
+                left[key] += 1
+                if mark == "stale":
+                    anomalies.add(key)
+        for line in rows("east/bridge.log"):
+            right[line.split()[0]] += 1
     elif family == "Mosaic":
         for ext in [".1", ""]:
             for line in rows("runs/b17/audit" + ext + ".log"):

@@ -110,6 +110,8 @@ elif what=="powershell.exe":
             sys.exit()
         (path/'ds-report.md').write_text("DO_NOT_LEAK_123")
         refs=[dict(file='ISSUE.md',start=1,end=1,anchor="Nova")]
+        if (path/"adapter/port.h").exists():
+            refs=[dict(file="adapter/port.h",start=1,end=1,anchor="stddef.h")]
         if (path/"native/format.h").exists():
             refs=[dict(file="native/format.h",start=1,end=1,anchor="pragma")]
         if (path/"svc/config.py").exists():
@@ -194,6 +196,10 @@ class Nova(unittest.TestCase):
                 if runner.corpus.INDEX[case][0] == "Delta":
                     self.assertIn("incident/w21/trace.tsv", files)
                     self.assertNotIn(case, (root / "ISSUE.md").read_text())
+                elif runner.corpus.INDEX[case][0] == "Harbor":
+                    self.assertIn("adapter/link.py", files)
+                    self.assertNotIn(case, (root / "ISSUE.md").read_text())
+                    self.assertFalse(any(n.endswith((".diff", ".patch", ".json")) for n in files))
                 elif runner.corpus.INDEX[case][0] == "Mosaic":
                     self.assertIn("vendor/PIL/Image.py", files)
                     self.assertIn("vendor/LICENSE.pillow.txt", files)

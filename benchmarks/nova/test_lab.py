@@ -76,6 +76,30 @@ class Lab(TestCase):
             self.assertEqual(rows["R11"]["status"],"invalid-evidence")
             self.assertEqual(rows["R12"]["status"],"ok")
 
+    def test_harbor(self):
+        import corpus
+        from coverage_audit import reports, records
+        cases = ("R17", "R18", "R19")
+        self.invoke("batch.py", *cases, "--name", "harbor", "--run")
+        self.assertEqual(len((self.root/"calls").read_text().splitlines()), 3)
+        stats = list(reports(self.root/"caseweave-exports/harbor/results.zip"))
+        self.assertEqual(len(stats), 3)
+        self.assertTrue(all(r["joinable"] == r["anomaly_keys"] > 100 for r in stats))
+        common = set()
+        symptoms = set()
+        for case in cases:
+            manifest, files = corpus.read(case)
+            common.add(tuple(sorted((n,h) for n,h in manifest.items() if not n.startswith("east/"))))
+            symptoms.add(frozenset(records(files, "Harbor")[0]))
+            self.assertGreater(corpus.stats(case)["log_lines"], 30000)
+            for n, data in files.items():
+                if n.startswith("west/sink"):
+                    self.assertNotIn(b"stale", data)
+                if n.startswith("vendor/"):
+                    self.assertIn(b"Permission is hereby granted", data)
+        self.assertEqual(len(common), 1)
+        self.assertEqual(len(symptoms), 3)
+
     def test_mosaic(self):
         import corpus
         for name in ["../x", "/tmp/x", "a\\b", "a/./b", "judge/file", "x:1"]:

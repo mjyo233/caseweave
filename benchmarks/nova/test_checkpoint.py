@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -48,9 +49,13 @@ class Checkpoints(unittest.TestCase):
             raise subprocess.TimeoutExpired("local",5,output=b'{"type":"final","text":"partial"}')
         with patch.object(windows,"run",slow), self.assertRaises(subprocess.TimeoutExpired):
             checkpoint.run(self.out,self.win,"DS",checkpoint.PRIMARY,interval=.01)
-        self.assertEqual(len(list(self.store.glob("ds-report.md.*"))),2)
+        # Polling can also capture intermediate writes of the large report.
+        for data in (b"first", b"last"*2000001):
+            sha = hashlib.sha256(data).hexdigest()
+            self.assertEqual((self.store/("ds-report.md."+sha)).read_bytes(), data)
         info=lab.load(self.store,"index.json")
         self.assertEqual(info["state"],"timeout")
+        self.assertEqual(info["latest"]["ds-report.md"]["sha256"],sha)
         self.assertEqual(info["latest"]["ds-report.md"]["bytes"],8000004)
         self.assertEqual(next(self.store.glob("final.txt.*")).read_text(),"partial")
 

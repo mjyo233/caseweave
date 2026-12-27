@@ -302,3 +302,18 @@ Windows DSH 的调查、清单补生成、补证和审核默认每次最长 1080
 # 或直接核验，通过后授权一次 Codex D2，永不重跑 DSH
 .nova-venv/bin/python benchmarks/nova/recover.py ~/caseweave-exports/R14-recovery.zip --run
 ```
+
+## Harbor · R17–R19
+
+这三题共用同一工单、产品树和对照窗口。分别在独立工作区做冷启动，不把前一题的报告或其他题的日志给下一题。它们是同一工程内的配对测试，统计时请单列该系列。
+
+每题含 6,144 条多路记录、轮转日志和抽样回读。根据 Mesa、libdrm 和 Weston 历史源码改编，保留文件内的授权声明。缩减的 CPU 后端只编译选定路径，使用合成输入和模拟设备接口。未验证真机表现。补丁、真值及生成器不进入盲测目录。
+
+在仓库根目录离线校验，第二行仅在准备好发起三个独立 D2 任务时运行。
+
+```bash
+.nova-venv/bin/python benchmarks/nova/batch.py R17 R18 R19
+.nova-venv/bin/python benchmarks/nova/batch.py R17 R18 R19 --name harbor01 --model gpt-6-astra --run --open
+```
+
+同名批次跳过已启动题目。coverage_audit.py 只统计异常屏端键与桥接记录的唯一配对，不能据此判断根因正确。按题记录证据、定位和未观测环节，并单独记录模型用量。

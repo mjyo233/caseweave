@@ -14,6 +14,8 @@ PACKS = (
      "paths", ("R11", "R12", "R13")),
     ("Mosaic", "008038473ce1f91872c3e065ffbada09d0268fe2247853a8119c16c64654ab12",
      "objects", ("R14", "R15", "R16")),
+    ("Harbor", "4286e4783f91084e7ed9e1a53d6a60c73bb55e812ac8131fe26a6ae691f19fcc",
+     "objects", ("R17", "R18", "R19")),
 )
 INDEX = {case: pack for pack in PACKS for case in pack[3]}
 if len(INDEX) != sum(len(p[3]) for p in PACKS):

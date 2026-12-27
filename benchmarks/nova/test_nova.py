@@ -120,7 +120,10 @@ elif what=="powershell.exe":
         (path/'ds-refs.json').write_text(json.dumps(refs))
         if 'D' in os.environ["EXPECTED_ORDER"]:
             assert "ds-review.json" in (path.parent/"job.txt").read_text()
-            (path/"ds-review.json").write_text(json.dumps({"pivots":[{"question":"测试前提","if_false":"排除","refs":[1]}],"checks":[]}))
+            checks=[]
+            if (path/"ISSUE.md").read_text().startswith("# R01"):
+                checks=[dict(op="sub",args=[[24,1,"1"],[24,1,"0"]])]
+            (path/"ds-review.json").write_text(json.dumps({"pivots":[{"question":"测试前提","if_false":"排除","refs":[1]}],"checks":checks}))
         for i in range(2):
             emit(type="status",phase="step_end",usage=dict(inputTokens=40,cacheReadTokens=8,outputTokens=5,totalTokens=45))
         emit(type="thinking",text="never-save-this")
@@ -219,6 +222,10 @@ class Nova(unittest.TestCase):
             return dst
 
         d2 = run("D2")
+        audit = json.loads((d2 / "review.json").read_text())
+        self.assertEqual(audit["baseline_selected"], [1])
+        self.assertEqual(audit["checks"][0]["result"], 1)
+        self.assertIsNone(audit["baseline_prompt_sha256"])
         self.assertEqual(set(json.loads((d2 / "usage.json").read_text())), {"DS", "D2"})
         self.replay("--case", "R01", "--validate-only", d2, "--order", "D2")
         for src in (d2, "latest-D2"):
@@ -1158,6 +1165,26 @@ class Nova(unittest.TestCase):
         self.replay("--run", "--from-ds", src, "--order", "ABCD", ok=False)
         self.assertFalse((self.root / "calls").exists())
         self.replay("--run", "--order", "D", ok=False)
+
+    def test_duration_in_full_packet(self):
+        refs = [dict(file="sample", start=i, end=i) for i in (1, 2)]
+        plan = dict(pivots=[dict(question="Q", if_false="x", refs=[1])],
+                    checks=[dict(op="sub", args=[[2, 2, "115"], [1, 1, "84"]])])
+
+        def build(all_refs):
+            return runner.review.compile_packet(
+                self.root, refs, plan, "issue", all_refs=all_refs
+            )[1]
+
+        for duration in ("115ms", "115ns", "115us", "115µs", "115μs", "115s"):
+            (self.root / "sample").write_text("84\n" + duration)
+            with self.assertRaisesRegex(ValueError, "E2"):
+                build(False)
+            self.assertEqual(build(True)["checks"][0]["result"], 31)
+        for bad in ("115ms2", "115ms_x", "a115ms", "1115ms", "115.0ms", "-115ms", "115id"):
+            (self.root / "sample").write_text("84\n" + bad)
+            with self.assertRaisesRegex(ValueError, "原文数字不匹配"):
+                build(True)
 
     def test_domain_independent(self):
         review = runner.review

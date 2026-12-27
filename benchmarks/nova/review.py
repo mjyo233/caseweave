@@ -50,18 +50,22 @@ def compute(item, lines):
         ref, line, literal = arg
         check(
             type(ref) is int and type(line) is int and (ref, line) in lines,
-            "计算引用不在已选证据中",
+            f"计算引用不在已选证据中 (E{ref} 行 {line})",
         )
         check(
             isinstance(literal, str)
             and re.fullmatch(r"(?:0[xX][0-9a-fA-F]{1,16}|[0-9]{1,20})", literal),
             "仅可使用无符号整数",
         )
+        # Accept a complete decimal duration, never a prefix of an ID or fraction.
+        # No unit conversion: the reviewer still checks dimensional consistency.
+        suffix = "" if literal.lower().startswith("0x") else r"(?:ns|us|µs|μs|ms|s)?"
         check(
             re.search(
-                r"(?<![\w.+-])" + re.escape(literal) + r"(?![\w.])", lines[ref, line]
+                r"(?<![\w.+-])" + re.escape(literal) + suffix + r"(?![\w.])",
+                lines[ref, line],
             ),
-            "原文数字不匹配",
+            f"原文数字不匹配 (E{ref} 行 {line})",
         )
         values.append(int(literal, 16 if literal.lower().startswith("0x") else 10))
     return {**item, "result": OPS[op](*values)}

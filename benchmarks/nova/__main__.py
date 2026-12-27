@@ -848,28 +848,33 @@ def evaluate(
             if supplement or (out / "ds-review.json").exists():
                 plan = json.loads(checked_output(out, "ds-review.json"))
                 require(isinstance(plan, dict), "D 需要有效的问题清单")
-            packet, audit = review.compile_packet(clean, refs, plan, "ISSUE.md")
             prefix = (clean / "ISSUE.md").read_text() + "\n" + review_task() + review.RULES
             suffix = "\n" + review.RESPONSE
             arm = order if order in SINGLE_ARMS else "D"
+            # Only a real historical D baseline requires a reduced D packet.
+            # Cold D2 and downstream arms verify calculations against all refs.
+            expanded = arm in CHAIN_ARMS or (arm == "D2" and cold_d2)
+            packet, audit = review.compile_packet(
+                clean, refs, plan, "ISSUE.md", all_refs=expanded
+            )
             if arm == "D2":
-                original_hash = hashlib.sha256(
-                    (prefix + packet + suffix).encode()
-                ).hexdigest()
-                require(
-                    plan is not None
-                    and audit["protocol"] == "pivots-v1"
-                    and (cold_d2 or (
-                        isinstance(baseline, dict)
+                original_hash = None
+                if not cold_d2:
+                    original_hash = hashlib.sha256(
+                        (prefix + packet + suffix).encode()
+                    ).hexdigest()
+                    require(
+                        plan is not None
+                        and audit["protocol"] == "pivots-v1"
+                        and isinstance(baseline, dict)
                         and baseline.get("protocol") == "pivots-v1"
-                        and original_hash == baseline.get("prompt_sha256")
-                    )),
-                    "D2 无法重建原 D 提示词，请检查 D 结果来源与版本",
-                )
-                original_ids = audit["selected"]
-                packet, audit = review.compile_packet(
-                    clean, refs, plan, "ISSUE.md", all_refs=True
-                )
+                        and original_hash == baseline.get("prompt_sha256"),
+                        "D2 无法重建原 D 提示词，请检查 D 结果来源与版本",
+                    )
+                    packet, audit = review.compile_packet(
+                        clean, refs, plan, "ISSUE.md", all_refs=True
+                    )
+                original_ids = sorted({i for pivot in plan["pivots"] for i in pivot["refs"]})
                 audit.update(
                     arm="D2",
                     coverage="all",
@@ -888,9 +893,6 @@ def evaluate(
                     and baseline.get("arm") == "D2"
                     and baseline.get("protocol") == "pivots-v1",
                     f"{order} 需要 pivots-v1 D2 基线",
-                )
-                packet, audit = review.compile_packet(
-                    clean, refs, plan, "ISSUE.md", all_refs=True
                 )
                 digest = hashlib.sha256((prefix + packet + suffix).encode()).hexdigest()
                 require(

@@ -38,6 +38,15 @@ class Launcher(unittest.TestCase):
         self.invoke('--version','unknown',ok=False)
         self.invoke('--upgrade','r20-missing','--issue',ISSUE,ok=False)
 
+    def test_r20b(self):
+        self.assertIn('R20B SHA256 OK', self.invoke('--variant','R20B'))
+        run, = (self.base/'.local/state/caseweave-bench').glob('r20-*')
+        self.assertEqual(json.loads((run/'fixture.json').read_text())['variant'],'R20B')
+        self.assertTrue((run/'lab/IVI-8421/trips/T32/fabric.csv').is_file())
+        self.assertFalse((run/'lab/IVI-8421/fixture.json').exists())
+        self.invoke('--upgrade',run.name,'--issue',ISSUE,ok=False)
+        self.assertFalse(list(run.glob('upgrade-*')))
+
     def test_upgrade(self):
         self.invoke('--version','0.4.1')
         run, = (self.base/'.local/state/caseweave-bench').glob('r20-*')

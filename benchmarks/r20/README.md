@@ -2,6 +2,26 @@
 
 8 次合成采集，82 个文件。包含 KMD 摘录、UMD 符号和外部观测，不提供固件实现、评分表或真值。仅供测试。
 
+## 数据版本和离线导出
+
+原版 `--variant R20` 仍为默认。增强版 `--variant R20B` 从同一份经校验的 ZIP 确定性派生，保留工程、8 次采集和 82 个文件，改变部分事件、采样覆盖和采集编号。两版属于同一个案例族。不要把它们计作两道独立题。`--version` 只选择 Caseweave 运行时。
+
+在包含本改动的仓库根目录执行。仅用 Git 和 Python 3.10+，不依赖 Codex、DSH、WSL 或模型凭据。导出目的目录必须尚不存在，命令不会覆盖旧调查。
+
+```bash
+python3 benchmarks/r20/test_variant.py -v &&
+lab=$(mktemp -d "$HOME/cw-lab-XXXXXXXX") &&
+bash benchmarks/r20/start.sh --variant R20B --export-only "$lab/IVI-8421"
+```
+
+只把生成的 IVI-8421 交给被测端。不要开放仓库、父目录、生成器、评分文件、旧会话或另一个版本的材料。项目目录分离不能代替权限隔离，严格盲测请使用只挂载该目录的独立环境并禁用外部检索。
+
+R20B 的内容摘要为 `66eae93feb96036973d400be603f8e592041aefab8a405b36fb3fcd2777008c1`，按相对路径和内容 SHA-256 生成，不依赖时间戳。启动器新建测试时在项目外保存 fixture.json。升级原有 R20B 测试也要传 `--variant R20B`，未标记的历史运行按原版处理。已有工单不能跨数据版本接管。
+
+若需单独准备 DSH Web 环境，WSL 执行 `bash benchmarks/r20/start.sh --variant R20B --version 0.4.2 --prepare-only`，原生 Linux 追加 `--linux`。该命令另建工程和空账本，不读取上面导出的目录。启动后使用下文相同的单句提示。不要把导出目录与账本混放。
+
+评测者可在封存回答后阅读 [评分说明](EVALUATION.md)。两个运行时提交都已在本地时，可用 `python3 -m unittest discover -s benchmarks/r20 -v` 离线检查启动、材料和升级。
+
 ## Windows DSH Web + WSL
 
 先退出旧 DSH Web，停用旧版 Caseweave MCP 和演示插件。WSL 需要 Python 3.10+、Git 和已登录的 Codex，Windows 需要 DSH。以下命令从远端 main 读取启动器，保留当前分支和工作区。启动器通过绝对路径调用 PowerShell，不修改 appendWindowsPath。若互操作禁用，准备成功后可在 Windows 终端执行打印的 dsh web --patch 命令。

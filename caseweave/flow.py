@@ -13,7 +13,7 @@ INSTRUCTIONS = """用户要求用 Caseweave 调查时，仅选与当前授权项
 
 GUIDE = {
     "observe": "查原始材料，比较异常与对照，核对身份、时间、版本。提交 observation 与依据 ids。",
-    "trace": "追踪实际生效的因果路径，区分可达和已发生。提交 derivation、assumptions、ids 与 checks；无计算写 no_math 原因。",
+    "trace": "追踪实际生效的因果路径，区分可达和已发生。derivation、assumptions 必须分别为非空字符串，另提交 ids 与 checks。无计算写 no_math 字符串说明原因。",
     "challenge": "寻找竞争解释及能推翻当前判断的反例、对照。提交 alternative、test、gaps 与 ids。无可用反证时写明限制。",
     "synthesis": "提交本地 report（事实、候选、置信度、缺口、最小验证）和 pivots（1–3 个对象，每个含 question 中性问题、if_false 若不成立对决策的影响、refs 证据编号整数数组，不透露结论）。问题合计引用最多24段、16000字符。系统在本地生成待审批包，不调用模型。用户明确仅本地时附 local_only=true。",
     "done": "交付已保存的报告、限制和票号。D2 仅待人工批准。暂停，不轮询，不自动重试。",
@@ -58,6 +58,8 @@ def view(key, question, state):
                   revision=state["revision"], phase=phase, next=GUIDE[phase],
                   evidence=[dict(id=i, **s["ref"]) for i, s in enumerate(state["sources"], 1)],
                   notes=state["notes"][-3:], **state["steps"])
+    if state.get("drafts"):
+        result["drafts"] = dict(state["drafts"])
     if state.get("protocol_version") == assessment.VERSION:
         result["protocol_version"] = assessment.VERSION
         result["next"] += assessment.GUIDE.get(phase, "")
@@ -85,10 +87,86 @@ def view(key, question, state):
             original = result[name]
             result[name] = dict(preview=dump(original)[:1800], truncated=True,
                                 draft=state.get("drafts",{}).get(name))
+            if name in ("synthesis", "amendment"):
+                result[name]["preview"] = original["report"][:1800]
+            if name == "trace":
+                result[name]["check_results"] = [v["result"] for v in original["checks"]]
             if isinstance(original, dict) and "rca" in original:
                 result[name]["rca"] = original["rca"]
             result["next"] += " 阶段过长，必要时按 draft 用 recover_draft 分页读取原稿。"
     return result
+
+
+def compact(state, op):
+    """Native DSH receipts. The durable audit record and legacy view stay intact."""
+    if op not in ("start", "advance") or "phase" not in state:
+        return state
+    keys = ("project", "investigation", "issue", "revision", "phase", "protocol_version",
+            "ticket", "local_only", "accepted", "draft", "drafts", "pending_draft",
+            "error", "recovery", "needs_revision", "protocol", "next")
+    receipt = {k: state[k] for k in keys if k in state}
+    evidence = state["evidence"]
+    receipt["evidence_count"] = len(evidence)
+    fresh = state.get("evidence_added", 0)
+    resume = op == "start"
+    done = state["phase"] == "done"
+    revisit = state.get("needs_revision", False)
+
+    if fresh or (resume and (not done or revisit)):
+        refs = evidence if resume else evidence[-fresh:]
+        receipt["evidence"] = [{k: row[k] for k in ("id", "file", "start", "end")} for row in refs]
+
+    # Return calculated values in input order once, not every formula on every call.
+    if "trace" in state and ((resume and not done and state["phase"] != "challenge") or
+                             state.get("draft") == state.get("drafts", {}).get("trace", -1)):
+        trace = state["trace"]
+        receipt["check_results"] = (trace["check_results"] if trace.get("truncated")
+                                    else [v["result"] for v in trace["checks"]])
+
+    if resume:
+        receipt["question"] = state["question"]
+        if "pending_draft" in state:
+            receipt["next"] = ("当前版本有未验收原稿。先用 caseweave_recover_draft 读取 pending_draft，"
+                               "核对版本和内容，勿重复调查或用旧稿覆盖新进度。" + receipt["next"])
+        if not done:
+            # An explicit resume can be a new conversation. Include the last
+            # accepted step and the keys needed to recover earlier submissions.
+            receipt["notes"] = state["notes"]
+            prior = {"trace": "observe", "challenge": "trace", "synthesis": "challenge"}.get(state["phase"])
+            if prior:
+                receipt[prior] = state[prior]
+        if revisit:
+            receipt["questions"] = state["questions"]
+        if "review" in state:
+            review = dict(state["review"])
+            if review.get("structured"):
+                # Already carrying verdicts with mapped local references.
+                review.pop("reply", None)
+            for field in ("reply", "answer"):
+                if len(review.get(field, "")) > 1800:
+                    review[field] = review[field][:1800]
+                    review["truncated"] = True
+                    receipt["next"] += " 复审原文已截短，完整答复见审计页。"
+            receipt["review"] = review
+
+    if done:
+        name = "amendment" if "amendment" in state else "synthesis"
+        if name in state and (resume or name == "amendment"):
+            final = state[name]
+            text = final.get("report", final.get("preview", ""))
+            limit = 800 if resume else 160
+            receipt[name] = {"report": text[:limit],
+                             "truncated": bool(final.get("truncated") or len(text) > limit)}
+            if revisit and "rca" in final:
+                receipt[name]["rca"] = final["rca"]
+        if resume and "stop" in state:
+            receipt["stop"] = state["stop"]
+        if not revisit and state.get("accepted") is not False:
+            receipt["next"] += (" 聊天默认简报，先给可定位范围、关键依据、未决项和下一步。"
+                                "如有复审说明判断变化，详细报告留在审计页，用户要求时再展开。")
+    if receipt.get("drafts"):
+        receipt["next"] += " 需要前文时按 drafts 编号用 caseweave_recover_draft 分页查原稿。"
+    return receipt
 
 
 def review_context(book, c, project, key, state):
@@ -127,14 +205,25 @@ def resume(book, c, project, key, question, state):
                                       "调用一次 caseweave_review 并传原 ticket，由本人重新选择。勿代批或自动重试。")
             if review["status"] == "done" and state.get("protocol_version") == assessment.VERSION:
                 result["review"].update(structured="answer" in meta, verdicts=local_verdicts(meta))
+                if "answer" in meta:
+                    result["review"]["answer"] = meta["answer"]
                 if "amendment" not in state:
                     result["next"] = assessment.REVISE
                     result["needs_revision"] = True
                     result["questions"] = state["steps"]["synthesis"]["pivots"]
+    if state["phase"] != "done" or result.get("needs_revision"):
+        # A crash can leave the durable submission without an acceptance
+        # event. Expose only a pointer, never replay or reapply it silently.
+        raw = c.execute("""SELECT n,body FROM events WHERE id=? AND action='原始提交'
+                           ORDER BY n DESC LIMIT 1""", (key,)).fetchone()
+        if raw:
+            rev = json.loads(raw["body"])["revision"]
+            if type(rev) is int and rev == state["revision"]:
+                result["pending_draft"] = raw["n"]
     return result
 
 
-def start(book, project, issue, question, *, bind=None):
+def start(book, project, issue, question, *, bind=None, preflight=None):
     valid(issue)
     book.root(project)
     with book.tx() as c:
@@ -145,6 +234,8 @@ def start(book, project, issue, question, *, bind=None):
                 bind(c, old[0])
             return resume(book, c, project, *old)
         require(0 < len(question.strip()) <= 2000, "新调查需要中性问题，最多 2000 字符")
+        if preflight is not None:
+            preflight()
         key = secrets.token_hex(16)
         state = dict(protocol_version=assessment.VERSION, phase="observe", revision=0, issue=issue, sources=[], steps={}, notes=[])
         c.execute("""INSERT INTO requests(id,project,issue,question,evidence,prompt,created,status,mode,inputs,engine)
@@ -435,6 +526,7 @@ def advance(book, project, issue, revision, data):
             if phase == "done":
                 return dict(amend(book, c, project, key, question, state, data, draft),
                             accepted=True, draft=draft)
+            old_count = len(state["sources"])
             report = step(book, c, root, project, key, question, state, data)
             drafts = state.setdefault("drafts",{})
             if "note" in data:
@@ -446,7 +538,8 @@ def advance(book, project, issue, revision, data):
             if report:
                 c.execute("UPDATE requests SET status='done',reply=? WHERE id=?", (report,key))
             book.event(c, key, "Caseweave", "已验收", f"提交 {draft} → {state['phase']}")
-            return dict(view(key, question, state), accepted=True, draft=draft)
+            return dict(view(key, question, state), accepted=True, draft=draft,
+                        evidence_added=len(state["sources"])-old_count)
     except (ValueError, OSError, OverflowError, RuntimeError) as exc:
         with book.tx() as c:
             book.event(c,key,"Caseweave","未验收", f"提交 {draft} · {exc}")

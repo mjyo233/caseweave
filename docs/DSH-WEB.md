@@ -1,4 +1,4 @@
-# Caseweave 0.4.1 · DSH Web 接入指南（Linux 与 Windows + WSL）
+# Caseweave 0.4.2 · DSH Web 接入指南（Linux 与 Windows + WSL）
 
 日常只需说「用 Caseweave 调查日志里这次超时」。DSH 负责读项目，Caseweave 管理阶段、校验、存档与审批。只会创建 D2 待审批请求，批准前不启动 Codex 或 Claude。DSH 自身仍会使用你的 DeepSeek 额度。
 
@@ -15,7 +15,7 @@ python3 -m venv .cw-venv &&
 .cw-venv/bin/python -I -c 'from caseweave import flow; from importlib.metadata import version; print(version("caseweave"))'
 ```
 
-应打印 0.4.1。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
+应打印 0.4.2。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
 
 从 0.3.x 或 0.4.0 升级时保留原项目和账本。同一账本的所有服务要一起升级，旧版无法统计一张票的多次预留。已复制到 Host 目录的 live.mjs 不会随 git pull 更新，多项目请按下节、单项目按第 5 节生成新目录并用新补丁重启 DSH Web。用新工单号验证 0.4。旧工单继续遵守原协议，重放旧票也不会自动生成新命题。
 
@@ -49,7 +49,7 @@ dsh web --patch "$dst/host/live.patch.yml"
 - v0.4 新工单在复审成功后会引导 DS 以无参数的 caseweave_start_investigation 恢复，再用 caseweave_advance_investigation 完成本地修订。沿用本对话绑定，无需第二次审批。详见 [分级与修订](V04.md)。
 - 同一对话恢复时说「继续 Caseweave 调查」或「复审这次调查」。首次成功启动或显式打开本项目 D2 时，账本将 DSH 会话 ID 的摘要绑定到项目与调查。无参数复审使用该调查的票，已完成只读回传，绝不按最近一张票猜测。若只想本地调查，明确说明「仅本地」。
 - 一个对话对应一个工单。切项目或换工单时打开对应根目录并新建对话。新对话可说「用 Caseweave 恢复工单 ABC-123」或指定完整 D2 票号。同一项目内工单号必须能唯一识别目标。绑定防止误路由，不能替代本机账号权限隔离。
-- 原生多项目模式只暴露上述四个工具。其他 MCP 接口如分支合并、手动验证仍按第 2、3 节单项目方式接入。原生模式不支持 SSH 远程工作区，不能在工作区之间搬运聊天记录。
+- 原生多项目模式提供上述四个工具和只读的 `caseweave_status`。其他 MCP 接口如分支合并、手动验证仍按第 2、3 节单项目方式接入。原生模式不支持 SSH 远程工作区，不能在工作区之间搬运聊天记录。
 
 | 返回状态 | 本人操作 |
 |---|---|
@@ -58,6 +58,23 @@ dsh web --patch "$dst/host/live.patch.yml"
 | `unbound_session` / `ticket_mismatch` | 按当前项目工单号恢复，或检查完整 D2 票号。 |
 | `not_ready` | 当前工单尚无 D2，检查综合或本地未决报告。 |
 | `wrong_workspace` / `path_mismatch` | 核对本地根目录与发行版。独立测试按提示打开指定目录，单项目补丁不自动扩展授权范围。 |
+
+### 0.4.2 环境检查、恢复与离线统计
+
+升级后重新生成多项目补丁，停用旧的单项目调查 MCP 和模拟插件，重启 Web。新建对话说「检查 Caseweave 当前环境」。`caseweave_status` 只读检查版本、项目、客户端路径可用性、预算和会话进度，不校验登录或模型权限。工具列表不可见时 `tool_check=unknown`，请人工确认没有重复插件。遇到冲突或工作区错误先停止。Caseweave 只能拦截自己的工具，无法限制 DSH 的其他 Shell 工具。不要为寻找材料批准跨项目搜索或提权。
+
+- 「用 Caseweave 调查 ISSUE.md」应在读取前预检。新工单的 `materials` 接受 1 到 24 个项目内相对路径，纯描述可省略。材料缺失请在正确项目补齐，按提示重新发起。
+- 中断后在原对话说「继续上次 Caseweave 调查」。默认返回当前阶段和增量。若出现 `pending_draft`，先用 `caseweave_recover_draft` 分页读取未验收原稿，再修正提交。确需历史时用 `start` 工具的 `detail=true` 恢复原视图。聊天摘要不代替账本原文。
+- 审批卡仅批准指定客户端的一次复审。预留金额等待对账，不能当作实际花费。切换客户端需再次批准。
+
+在安装目录运行以下只读命令。自定义账本时在 doctor 前加 `--home 账本路径`，将 graphics 换成已注册项目名。
+
+```bash
+.cw-venv/bin/caseweave doctor --project graphics
+.cw-venv/bin/caseweave report session.zip investigation.json d2.json
+```
+
+report 使用本地 DSH 会话导出 ZIP、同一调查的分阶段 JSON 和已完成的独立 D2 JSON。按工单、简报和回执核对。DS 统计覆盖整个会话，建议一案一会话。高级模型仅统计匹配票。重试事件单列，缺失用量不补零，时间包括人工等待。请勿将原始导出上传到公开 issue。
 
 ### 0.4.1 复审中断后继续
 

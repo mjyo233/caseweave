@@ -17,6 +17,9 @@ from caseweave import dsh, flow, handoff, quick
 from caseweave.core import Book, now, require, valid
 
 
+VERSION = "0.4.2"
+
+
 def load_source(home, key):
     db = (home / "cases.sqlite3").resolve(strict=True)
     with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as c:
@@ -101,7 +104,7 @@ def prepare(args):
     # Save only executable search directories, never a shell script, credentials or full environment.
     paths = [p for p in os.get_exec_path() if os.path.isabs(p) and (not workspace or not Path(p).resolve().is_relative_to(workspace))]
     config = dict(project=project, root=str(workspace) if workspace else None, home=str(home), pin=pin,
-                  multi=args.all_projects, recovery=True, windows=args.windows, output=str(out),
+                  multi=args.all_projects, recovery=True, version=VERSION, compact=True, windows=args.windows, output=str(out),
                   path=os.pathsep.join(paths), limit=book.limit, reserve=args.usd,
                   models={"codex": args.codex_model, "claude": args.claude_model})
     profile = home / ("host-" + secrets.token_hex(8) + ".json")
@@ -110,7 +113,7 @@ def prepare(args):
     if args.windows:
         cmd = [r"C:\Windows\System32\wsl.exe", "-d", os.environ["WSL_DISTRO_NAME"],
                "--cd", str(home), "--exec", *cmd]
-    settings = dict(command=cmd[0], args=cmd[1:], multi=args.all_projects, replay=bool(pin))
+    settings = dict(version=VERSION, command=cmd[0], args=cmd[1:], multi=args.all_projects, replay=bool(pin))
     if workspace:
         settings["workspace"] = windows_path(workspace) if args.windows else str(workspace)
     shutil.copyfile(HERE / "live.mjs", out / "live.mjs")
@@ -119,6 +122,7 @@ def prepare(args):
         "export function apply(ctx) { register(ctx, " + json.dumps(settings) + ") }\n", encoding="utf8")
     patch = out / "live.patch.yml"
     patch.write_text("- insert:\n    - id: caseweave-live\n      name: ./start.mjs\n", encoding="utf8")
+    print("Caseweave", VERSION, "· 仅加载本补丁，请停用旧 Caseweave MCP 和模拟插件。")
     print("DSH 工作区", settings.get("workspace", "按当前会话动态匹配此账本的项目根目录"))
     print('dsh web --patch "' + (windows_path(patch) if args.windows else str(patch)) + '"')
     print("账本", home, "月限额（美分）", book.limit, "PATH 检测",

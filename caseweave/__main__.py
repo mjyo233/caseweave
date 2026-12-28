@@ -47,6 +47,10 @@ def main():
     cfg.add_argument("project")
     cfg.add_argument("--windows",action="store_true",help="Windows DSH → WSL")
     sub.add_parser("backfill-d2", help="离线补建 D2，不调用模型").add_argument("investigation")
+    report=sub.add_parser("report",help="离线核对 DSH 轨迹、调查及 D2 导出")
+    for field in ("session","investigation","review"):
+        report.add_argument(field)
+    sub.add_parser("doctor",help="只读检查账本及当前客户端路径").add_argument("--project")
     x=sub.add_parser("recover")
     x.add_argument("ticket")
     x.add_argument("--attempt",type=int,default=1,help="确认已停止的调用编号")
@@ -59,6 +63,22 @@ def main():
                 serve(seed(Path(d).resolve()),a.port,True)
         else:
             serve(Book(a.home),a.port)
+        return
+    if a.cmd=="report":
+        from .report import run
+        import zipfile
+        try:
+            print(json.dumps(run(a.session,a.investigation,a.review),ensure_ascii=False,indent=2))
+        except (OSError, KeyError, TypeError, AttributeError, ValueError, RuntimeError, zipfile.BadZipFile):
+            ap.error("无法核对导出。请依次提供 DSH v4 ZIP、调查 JSON、对应的已完成 D2 JSON，并核对回传与摘要。")
+        return
+    if a.cmd=="doctor":
+        from .status import inspect
+        result=inspect(dict(home=a.home,limit=int(os.environ.get("CASEWEAVE_CENTS",30000)),
+                            path=os.pathsep.join(os.get_exec_path())),project=a.project)
+        print(json.dumps(result,ensure_ascii=False,indent=2))
+        if result["status"]!="ok":
+            raise SystemExit(1)
         return
     book=Book(a.home)
     if a.cmd=="review":

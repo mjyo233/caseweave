@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 
+from . import status as diagnostics
 from . import agents, assessment, attempts, failures, flow, handoff, quick, routing
 from .core import Book, require
 
@@ -119,6 +120,7 @@ def handle(book, config, request, receive, emit, *, after=None):
         if config.get("session"):
             routing.binding(c, config, card["investigation"])
         remaining = book.budget(c)["remaining"]
+        unpaid = sum(a["reserve"] for a in attempts.history(c,key) if a["actual"] is None)
         last = attempts.previous(c, r) if recovery and r["status"] == "failed" else None
         retry = last and last["category"] not in ("policy","permission")
         if last:
@@ -145,7 +147,10 @@ def handle(book, config, request, receive, emit, *, after=None):
                                 hint=failures.HINTS.get(code, failures.HINTS["unknown"]))
     nonce = secrets.token_hex(16)
     expires = time.monotonic() + 200
-    emit(dict(status="preview", nonce=nonce, remaining=remaining, offers=offers, unavailable=unavailable, **card))
+    if last and last["category"] == "legacy" and last["actual"] is None:
+        unpaid = last["reserve"]
+    emit(dict(status="preview", nonce=nonce, remaining=remaining, offers=offers,
+              unsettled_cents=unpaid, unavailable=unavailable, **card))
     choice = receive()
     action = choice.get("choice") if isinstance(choice, dict) else None
     if (time.monotonic() > expires or not isinstance(action, str)
@@ -203,21 +208,28 @@ def serve(profile):
 
     try:
         config = json.loads(Path(profile).read_text(encoding="utf8"))
+        request = read()
+        if config.get("multi") and isinstance(request,dict) and request.get("op")=="status":
+            send(diagnostics.inspect(config,request))
+            return
         require((Path(config["home"]) / "cases.sqlite3").is_file(), "账本不存在")
         book = Book(config["home"])
         book.limit = min(book.limit, config["limit"])
-        request = read()
         if config.get("multi"):
             config = routing.context(book, config, request)
             if request["op"] != "review":
-                send(routing.investigation(book, config, request["op"], request["args"]))
+                op, args = request["op"], dict(request["args"])
+                detail = args.pop("detail",False) if op=="start" else False
+                require(type(detail) is bool,"详情参数无效")
+                state = routing.investigation(book, config, op, args)
+                if config.get("compact") and not detail and op in ("start","advance"):
+                    state = flow.compact(state, op)
+                send(state)
                 return
             request = request["args"]
         with book.tx() as c:
             roots = [Path(r[0]) for r in c.execute("SELECT root FROM projects")]
-        os.environ["PATH"] = os.pathsep.join(
-            p for p in config["path"].split(os.pathsep)
-            if os.path.isabs(p) and not any(Path(p).resolve().is_relative_to(root) for root in roots))
+        os.environ["PATH"] = diagnostics.client_path(config["path"],roots)
         send(handle(book, config, request, read, send))
     except routing.RouteError as exc:
         send(dict(status=exc.status, action=str(exc)))

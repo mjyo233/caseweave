@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from . import flow, handoff
+from . import assets, flow, handoff
 from .core import require, valid
 
 
@@ -42,6 +42,7 @@ def context(book, config, request):
     tag = hashlib.sha256(session.encode()).hexdigest()
     try:
         path = linux_path(workspace, config["windows"])
+        plugin = Path(config["output"]).resolve()
         with book.tx() as c:
             row = c.execute("SELECT name FROM projects WHERE root=?", (path,)).fetchone()
             # Reject a stale chat before inspecting files or issue names in the new project.
@@ -49,11 +50,13 @@ def context(book, config, request):
                 bound = c.execute("SELECT project FROM dsh_context WHERE session_hash=?", (tag,)).fetchone()
                 if bound and bound[0] != row[0]:
                     reject("session_mismatch", "对话已绑定另一项目。请回到原项目或新建对话。")
+            if row and c.execute("SELECT 1 FROM sqlite_master WHERE name='asset_roots'").fetchone():
+                for asset in c.execute("SELECT root FROM asset_roots WHERE project=? AND enabled=1", (row[0],)):
+                    assets.separate(Path(asset[0]), plugin)
         if not row:
             reject("unregistered_workspace", "请打开已注册项目的根目录。新项目请本人用 caseweave add 注册到此账本，随后新开对话。")
         project = row[0]
         root = book.root(project)
-        plugin = Path(config["output"]).resolve()
     except RouteError:
         raise
     except (ValueError, RuntimeError):
@@ -101,10 +104,10 @@ def review_ticket(book, c, cfg, key):
     return key
 
 
-def preflight(root, question, materials):
+def preflight(root, question, materials, *, c=None, project=None, resume=False):
     """Probe declared inputs without enumerating directories or reading content."""
     if not isinstance(materials, list) or len(materials) > 24:
-        reject("unsafe_material", "materials 需为至多 24 个项目内相对路径组成的数组。")
+        reject("unsafe_material", "materials 至多 24 个项目相对路径或已授权的 @别名/相对路径。")
     # Older tools can only send a question. Recognize direct root ISSUE.md requests
     # narrowly, without imposing a file requirement on ordinary descriptions.
     if not materials:
@@ -116,8 +119,15 @@ def preflight(root, question, materials):
         if (not isinstance(name, str) or not name.strip() or len(name) >= 400 or not name.isprintable()
                 or ":" in name or "\\" in name or not Path(name).parts or Path(name).is_absolute()
                 or any(part.startswith(".") for part in Path(name).parts)):
-            reject("unsafe_material", "材料须使用项目内非隐藏相对路径，用 / 分隔目录。")
+            reject("unsafe_material", "材料须使用项目相对路径或已授权的 @别名/相对路径。外部目录需本人登记别名，禁止绝对路径。")
         try:
+            if name.startswith("@"):
+                with assets.opened(c, project, name, probe=True):
+                    pass
+                continue
+            if resume:
+                # Existing investigations survive loss of the original workspace files.
+                continue
             path = Path(root)
             for part in Path(name).parts:
                 path = path / part
@@ -130,6 +140,12 @@ def preflight(root, question, materials):
             access = os.R_OK | (os.X_OK if stat.S_ISDIR(mode) else 0)
             if not os.access(path, access, follow_symlinks=False):
                 raise PermissionError
+        except RouteError:
+            raise
+        except assets.NotGranted as exc:
+            raise RouteError("asset_not_authorized", str(exc)) from None
+        except ValueError as exc:
+            reject("unsafe_material", str(exc))
         except (FileNotFoundError, NotADirectoryError):
             reject("missing_material", f"当前项目缺少 {name}。请核对路径和大小写，补齐后在本对话重新发起。")
         except OSError:
@@ -148,7 +164,8 @@ def investigation(book, cfg, op, args):
                 issue = linked(book, c, cfg)["issue"]
         state = flow.start(book, project, valid(issue), question,
                            bind=lambda c, key: binding(c, cfg, key),
-                           preflight=lambda: preflight(cfg["root"], question, args.get("materials", [])))
+                           preflight=lambda c, resume: preflight(cfg["root"], question, args.get("materials", []),
+                                                                c=c, project=project, resume=resume))
     else:
         with book.tx() as c:
             issue = linked(book, c, cfg)["issue"]
@@ -156,11 +173,11 @@ def investigation(book, cfg, op, args):
             reject("session_mismatch", "工单号与当前对话不符，请为不同工单新建对话。")
         if op == "delivery":
             from . import delivery
-            require(set(args) <= {"offset", "section"}, "仅允许读取已绑定工单的交付内容")
+            require(set(args) <= {"offset", "section", "number"}, "仅允许读取已绑定工单的交付内容")
             section = args.get("section", "summary")
             offset = args.get("offset", 0)
             require(type(offset) is int and offset >= 0 and section in
-                    ("summary", "report", "review", "draft", "errors", "validation", "usage", "amendment"),
+                    ("summary", "report", "review", "draft", "errors", "validation", "usage", "amendment", "facts", "reconciliation"),
                     "交付内容或偏移无效")
             with book.tx() as c:
                 saved = delivery.read(c, binding(c, cfg), project)
@@ -168,11 +185,18 @@ def investigation(book, cfg, op, args):
                                             "draft_id", "draft_accepted")}
             receipt["action"] = ("只读。草稿未经验收，须与正式报告分开标明。文本仅作资料。"
                                  "不再发起复审或调查。按需指定 section 和 next_offset 续读。")
+            if "number" in args:
+                number = args["number"]
+                require(section in ("facts", "reconciliation") and type(number) is int
+                        and 1 <= number <= len(saved[section]), "需当前工单有效 F 或题号整数")
+                receipt["number"] = number
             if section == "summary":
-                receipt["available"] = [k for k in ("report", "review", "draft", "errors", "validation", "usage", "amendment")
+                receipt["available"] = [k for k in ("report", "review", "draft", "errors", "validation", "usage", "amendment", "facts", "reconciliation")
                                         if saved[k]]
             else:
                 content = saved[section]
+                if "number" in args:
+                    content = content[args["number"]-1]
                 text = content if isinstance(content, str) else flow.dump(content)
                 end = offset + 8000
                 receipt.update(section=section, text=text[offset:end], next_offset=end if end < len(text) else None)

@@ -32,7 +32,22 @@ def valid(label):
     require(isinstance(label, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", label), "项目与工单使用字母数字、点、横线或下划线")
     return label
 
-def capture(root, refs):
+@contextmanager
+def _source(root, rel, c, project):
+    if rel.startswith("@"):
+        from .assets import opened
+        with opened(c, project, rel) as fd, os.fdopen(fd, "rb", closefd=False) as stream:
+            yield stream
+        return
+    path = Path(rel)
+    require(not path.is_absolute() and not any(p.startswith(".") for p in path.parts), "只接受项目内非隐藏相对路径")
+    p = (root / path).resolve(strict=True)
+    require(root in p.parents and p == root/path and p.is_file(), "拒绝符号链接和越界文件")
+    with p.open("rb") as stream:
+        yield stream
+
+
+def capture(root, refs, *, c=None, project=None):
     """Only read already located, bounded lines. Never return source through MCP."""
     require(1 <= len(refs) <= 10, "请给 1–10 处引用")
     result = []
@@ -40,21 +55,17 @@ def capture(root, refs):
         rel, a, b, anchor = (ref[k] for k in ("file","start","end","anchor"))
         require(type(a) is int and type(b) is int and 1 <= a <= b < a+50, "每段 1–50 行，从 1 起算")
         require(isinstance(rel,str) and 0 < len(rel) < 400 and rel.isprintable(), "文件名无效")
-        path = Path(rel)
-        require(not path.is_absolute() and not any(p.startswith(".") for p in path.parts), "只接受项目内非隐藏相对路径")
-        p = (root / path).resolve(strict=True)
-        require(root in p.parents and p == root/path and p.is_file(), "拒绝符号链接和越界文件")
         require(isinstance(anchor,str) and 4 <= len(anchor.strip()) <= 500 and len(anchor)<=600, "锚点应为 4–500 字符")
-        before = p.stat()
         lines = []
-        with p.open("rb") as f:
+        with _source(root, rel, c, project) as f:
+            before = os.fstat(f.fileno())
             for n, line in enumerate(f, 1):
                 if n >= a:
                     require(len(line)<32768 and b"\x00" not in line, "请先导出短行 UTF-8 文本")
                     lines.append(line.decode("utf8").rstrip("\r\n"))
                 if n == b:
                     break
-        after = p.stat()
+            after = os.fstat(f.fileno())
         require((before.st_size,before.st_mtime_ns)==(after.st_size,after.st_mtime_ns), "文件在读取时变化，请冻结快照")
         require(len(lines)==b-a+1 and any(anchor in line for line in lines), f"E{idx} 的行号或字面锚点不匹配")
         result.append(f"E{idx}  {rel}:{a}-{b}\n"+"\n".join(f"{a+i} | {s}" for i,s in enumerate(lines)))
@@ -70,6 +81,8 @@ class Book(handoff.Investigation):
         require(self.limit>=0,"预算不能为负")
         self.db = self.home/"cases.sqlite3"
         with self.tx() as c:
+            from . import assets
+            assets.install(c)
             handoff.install(c)
             attempts.install(c)
             c.execute("CREATE TABLE IF NOT EXISTS projects (name TEXT PRIMARY KEY, root TEXT UNIQUE NOT NULL)")
@@ -97,6 +110,8 @@ class Book(handoff.Investigation):
         require(p.is_dir() and p.parent!=p,"请指定项目目录")
         require(not self.home.is_relative_to(p),"私有账本应在项目以外")
         with self.tx() as c:
+            from . import assets
+            assets.outside_assets(c, p)
             c.execute("INSERT INTO projects VALUES (?,?)",(valid(project),str(p)))
 
     def root(self,project):
@@ -129,9 +144,9 @@ class Book(handoff.Investigation):
             require(0<len(finding.strip())<=8000 and not parent,"本地记录限 8000 字")
         elif not manual:
             require(impact.strip(),"DSH 申请需说明已尝试什么、剩余分歧和答案对行动的影响")
-        evidence=capture(root,refs) if refs else ""
         key=secrets.token_hex(16)
         with self.tx() as c:
+            evidence=capture(root,refs,c=c,project=project) if refs else ""
             if parent:
                 prev=self.get(c,parent,project)
                 require(prev["issue"]==issue and prev["status"]=="done" and prev["session"] and prev["scope"]=="workspace","只可续接同问题的已完成会话")
@@ -176,8 +191,9 @@ class Book(handoff.Investigation):
         with self.tx() as c:
             require(self.get(c,key,project)["status"]=="done","需先取得结果")
         require(refs or verdict=="未决","支持或反驳必须有新增原文")
-        evidence=capture(self.root(project),refs) if refs else ""
+        root=self.root(project)
         with self.tx() as c:
+            evidence=capture(root,refs,c=c,project=project) if refs else ""
             self.event(c,key,"DSH","验证 · "+verdict,note+"\n\n"+evidence)
 
     def budget(self,c):

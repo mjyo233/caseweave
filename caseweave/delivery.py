@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import sqlite3
 
-from . import assessment, attempts, handoff
+from . import assessment, attempts, facts, handoff, reconciliation
 from .core import Book, require
 
 
@@ -87,6 +87,7 @@ def read(c, key, project=None):
     result = dict(project=row["project"], issue=row["issue"], investigation=key,
                   revision=state["revision"], ticket=ticket, status="investigated",
                   report=row["reply"], review_status=None, review=None, usage=[],
+                  facts=facts.catalog(state), reconciliation=[],
                   draft_id=None, draft=None, draft_accepted=False, validation=None, errors=[], amendment=None)
     if not ticket:
         return result
@@ -96,14 +97,14 @@ def read(c, key, project=None):
             and review["issue"] == row["issue"] and review["question"] == row["question"],
             "复审关联不一致")
     result.update(review_status=review["status"], usage=_usage(c, review))
-    if review["status"] != "done":
-        return result
-    result.update(status="reviewed", review=review["reply"])
-    if "amendment" in state:
-        require(state["amendment"]["ticket"] == ticket, "修订关联不一致")
-        result.update(status="revised", amendment=state["amendment"])
-    else:
-        _candidate(c, result, state, meta)
+    if review["status"] == "done":
+        result.update(status="reviewed", review=review["reply"])
+        if "amendment" in state:
+            require(state["amendment"]["ticket"] == ticket, "修订关联不一致")
+            result.update(status="revised", amendment=state["amendment"])
+        else:
+            _candidate(c, result, state, meta)
+    result["reconciliation"] = reconciliation.compare(state, meta, result)
     return result
 
 

@@ -1,6 +1,6 @@
 """Deterministic, dependency-aware D2 selection over frozen snapshots only."""
 from collections import Counter
-from itertools import zip_longest
+from itertools import combinations, zip_longest
 
 from .core import require
 
@@ -38,12 +38,14 @@ def _coverage(sources):
     return parents
 
 
-def remap(pivots, mapping, indices):
+def remap(pivots, mapping, indices, version=2):
     """Keep local IDs out of the prompt. An incomplete role is never silently dropped."""
     checks = {index+1: pos for pos, index in enumerate(indices, 1)}
     result, gaps = [], []
     for n, pivot in enumerate(pivots, 1):
         view = dict(pivot, refs=list(dict.fromkeys(mapping[i] for i in pivot["refs"])))
+        if version == 3 and not pivot.get("dependencies"):
+            gaps.append(dict(pivot=n, role="dependencies", reason="undeclared"))
         if "dependencies" in pivot:
             view["dependencies"] = {}
             for role, ids in pivot["dependencies"].items():
@@ -55,7 +57,83 @@ def remap(pivots, mapping, indices):
     return result, gaps
 
 
+def coverage(state, selection_meta):
+    """Local receipt only. Never add these original IDs to the reviewer prompt.
+
+    Rebuild against the actual frozen selection, including older packets. A
+    missing declaration stays unknown even if all local excerpts happened to fit.
+    """
+    steps = state.get("steps", {})
+    checks = steps.get("trace", {}).get("checks", [])
+    pivots = steps.get("synthesis", {}).get("pivots", [])
+    if not selection_meta or not selection_meta.get("source_ids"):
+        return [dict(pivot=n, status="unavailable", refs=[], dependencies={}, undeclared_roles=[],
+                     gaps=[dict(pivot=n, role="selection", reason="unavailable")],
+                     next="无冻结选证映射，无法判定送审覆盖。请核对原简报。")
+                for n in range(1, len(pivots)+1)]
+    sent = {i: n for n, i in enumerate(selection_meta.get("source_ids", []), 1)}
+    calculations = {i: n for n, i in enumerate(selection_meta.get("check_ids", []), 1)}
+    aliases = selection_meta.get("covered_by", {})
+
+    def source(i):
+        parent = aliases.get(str(i))
+        return dict(source_id=i, packet_id=sent.get(parent or i), covered_by=parent)
+
+    def check(i):
+        return dict(check_id=i, packet_id=calculations.get(i),
+                    inputs=[source(arg[0]) for arg in checks[i-1]["args"]])
+
+    rows = []
+    for n, pivot in enumerate(pivots, 1):
+        declared = pivot.get("dependencies", {})
+        refs = [source(i) for i in pivot["refs"]]
+        roles = {role: [check(i) if role == "checks" else source(i) for i in ids]
+                 for role, ids in declared.items()}
+        gaps = []
+        if not declared:
+            gaps.append(dict(pivot=n, role="dependencies", reason="undeclared"))
+        for role, entries in [("refs", refs), *roles.items()]:
+            if not entries:
+                gaps.append(dict(pivot=n, role=role, reason="missing"))
+            elif any(not e["packet_id"] or any(not a["packet_id"] for a in e.get("inputs", []))
+                     for e in entries):
+                gaps.append(dict(pivot=n, role=role, reason="budget"))
+        reasons = {gap["reason"] for gap in gaps}
+        hints = []
+        if "undeclared" in reasons:
+            hints.append("依赖未声明，覆盖情况未知，先核对命题需要的材料和计算。")
+        if "missing" in reasons:
+            hints.append("本地声明缺证，核对能否取得原文，不可得时保留未决。")
+        if "budget" in reasons:
+            hints.append("本地已有未送审项，按原编号核对，勿将送审缺口视作本地缺证。")
+        rows.append(dict(pivot=n, refs=refs, dependencies=roles, gaps=gaps,
+                         undeclared_roles=[role for role in ROLES if role not in declared],
+                         status="undeclared" if not declared else "partial" if gaps else "declared_covered",
+                         next="".join(hints) or "已覆盖声明的依赖，仍需核对命题前提与反例。"))
+    return rows
+
+
+def _bundles(pivots, operands):
+    """Try subsets of at most three complete declarations, largest count first."""
+    groups = []
+    for pivot in pivots:
+        roles = pivot.get("dependencies")
+        if not roles or not all(roles.values()):
+            continue  # missing local evidence: try the available parts later
+        ids = {i for role, values in roles.items() if role != "checks" for i in values}
+        indices = {i-1 for i in roles.get("checks", [])}
+        for j in indices:
+            ids.update(operands[j])
+        groups.append((ids, indices))
+    for size in range(len(groups), 0, -1):
+        for group in combinations(groups, size):
+            indices = set().union(*(row[1] for row in group))
+            if len(indices) <= 6:
+                yield set().union(*(row[0] for row in group)), sorted(indices)
+
+
 def select(state, build):
+    version = state.get("selection_version", 2)
     steps = state["steps"]
     sources = state["sources"]
     pivots = steps["synthesis"]["pivots"]
@@ -88,7 +166,16 @@ def select(state, build):
         if len(chosen) < 6 and j not in chosen:
             add(operands[j], sorted([*chosen, j]))
 
-    add(selected, [])
+    if version == 3:
+        # Keep all mandatory refs. Before taking isolated excerpts, maximize
+        # the number of fully declared questions we can send in one packet.
+        # The build callback enforces the final serialized prompt limit too.
+        for ids, indices in _bundles(pivots, operands):
+            add(ids, indices)
+            if prompt:
+                break
+    if not prompt:
+        add(selected, [])
     require(prompt, "问题、命题或必需原文超出 D2 预算，请精简命题或缩小 pivots.refs；本地证据仍保留")
 
     # Give every declared dependency a first turn before taking another
@@ -133,7 +220,10 @@ def select(state, build):
 
     order = sorted(selected)
     mapping = {i: order.index(parent)+1 for i, parent in aliases.items()}
-    _, gaps = remap(pivots, mapping, chosen)
-    return prompt, dict(version=2, source_ids=order, check_ids=[j+1 for j in chosen],
-                        local_sources=len(sources), local_checks=len(checks),
-                        covered_by={str(i): j for i, j in aliases.items() if i != j}, gaps=gaps)
+    _, gaps = remap(pivots, mapping, chosen, version=version)
+    meta = dict(version=version, source_ids=order, check_ids=[j+1 for j in chosen],
+                local_sources=len(sources), local_checks=len(checks),
+                covered_by={str(i): j for i, j in aliases.items() if i != j}, gaps=gaps)
+    if version == 3:
+        meta["coverage"] = coverage(state, meta)
+    return prompt, meta

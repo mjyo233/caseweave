@@ -13,11 +13,11 @@ from contextlib import closing
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
-from caseweave import dsh, flow, handoff, quick
+from caseweave import assets, dsh, flow, handoff, quick
 from caseweave.core import Book, now, require, valid
 
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 
 
 def load_source(home, key):
@@ -88,6 +88,7 @@ def prepare(args):
         require((home / "cases.sqlite3").is_file(), "请先注册项目")
         book = Book(home)
         with book.tx() as c:
+            assets.outside_assets(c, out)
             roots = [Path(r[0]) for r in c.execute("SELECT root FROM projects")]
             if args.resume_test:
                 rows = c.execute("""SELECT r.id,r.project FROM requests r JOIN packets p ON p.id=r.id

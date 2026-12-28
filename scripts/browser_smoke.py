@@ -34,6 +34,9 @@ def check_delivery(page):
                 with page.expect_download() as download:
                     page.locator("#deliveryExport").click()
                 data = json.loads(download.value.path().read_bytes())
+                page.get_by_text("逐题对账", exact=True).wait_for()
+                assert data["reconciliation"][0]["status"] == "review_only"
+                assert data["reconciliation"][0]["candidate"]["accepted"] is False
                 assert data["draft"]["report"] == "<img>draft"
                 assert not data["draft_accepted"] and data["review"]
                 assert len(case.b.detail(ticket)["attempts"]) == 1

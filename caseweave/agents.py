@@ -17,7 +17,7 @@ def serve_mcp(book,project):
     from pydantic import BaseModel, Field
 
     class Source(BaseModel):
-        file: str = Field(description="项目内的 UTF-8 文件相对路径")
+        file: str = Field(description="UTF-8 文本，项目相对路径或本人已授权的 @别名/相对路径")
         start: int = Field(ge=1,description="起始行，含本行")
         end: int = Field(ge=1,description="结束行，含本行，最多50行")
         anchor: str = Field(min_length=4,description="选段内某一行连续出现的字面字符串")

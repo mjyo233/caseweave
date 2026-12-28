@@ -106,3 +106,16 @@ test('a late-bound DSH tool registry still receives tool contributions', () => {
   register({ tools }, { multi: true })
   assert.ok(registered.includes('caseweave_status'))
 })
+
+test('delivery can request a single local fact or pivot without selecting a ticket', async () => {
+  const { run, writes } = fixture()
+  for (const section of ['facts', 'reconciliation']) {
+    await run('delivery', { section, number: 2 })
+    assert.deepEqual(writes.at(-1).args, { section, number: 2 })
+  }
+  for (const args of [{ section: 'facts', number: true }, { section: 'review', number: 1 },
+    { section: 'facts', ticket: 'a'.repeat(32) }, { section: 'reconciliation', number: 0 }]) {
+    assert.equal((await run('delivery', args)).status, 'invalid_arguments')
+  }
+  assert.equal(writes.length, 2)
+})

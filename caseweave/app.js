@@ -34,6 +34,29 @@ function engineering(m){
   components+interval+(a?.boundary_correction?'<h3>边界修正 · 保留原判断</h3>'+block(JSON.stringify(a.boundary_correction,null,2)):'')+(a?'<details><summary>初稿分级</summary>'+assessments(s.synthesis.rca)+'</details>':assessments(s.synthesis?.rca))+questions;
 }
 const deliveryNames={investigated:'已调查',reviewed:'已复审',revision_draft:'修订草稿待验收',reviewed_with_gaps:'已复审，修订未验收',revised:'已综合修订'};
+const comparisonNames={agreement:'方向一致，仍需核实',conflict:'取舍冲突',unresolved:'未决',review_only:'仅有复审意见',
+ awaiting_review:'尚无完成的复审',unstructured:'无法逐题核验',no_claim:'未声明命题'};
+const coverageNames={undeclared:'依赖未声明',declared_covered:'已送齐声明项',partial:'部分缺失',unavailable:'映射不可用'};
+const opinionNames={support:'支持',refute:'反驳',unknown:'未知'};
+function comparison(rows){
+ if(!rows?.length)return '';
+ return '<h3>逐题对账</h3>'+rows.map(q=>
+  '<details><summary>Q'+esc(q.pivot)+' · '+esc(comparisonNames[q.status])+' · '+esc(coverageNames[q.coverage.status])+'</summary>'+
+  '<p>'+esc(q.claim?.statement||q.question)+'</p>'+
+  (q.review?'<p>复审 · '+esc(opinionNames[q.review.status])+' · 本地 '+refs(q.review.local_refs)+'<br>'+esc(q.review.reason)+'</p>':'')+
+  (q.decision?'<p>已验收取舍 · '+esc(choices[q.decision.decision])+' · '+refs(q.decision.refs)+'<br>'+esc(q.decision.reason)+'</p>':'')+
+  (q.candidate?'<p>草稿 #'+esc(q.candidate.draft_id)+' · 未验收 · '+esc(choices[q.candidate.decision])+'<br>'+esc(q.candidate.reason)+'</p>':'')+
+  '<p>'+esc(q.next)+'</p>'+(q.fact_errors.length?block(JSON.stringify(q.fact_errors,null,2)):'')+
+  '<details><summary>送审映射和缺口</summary>'+block(JSON.stringify(q.coverage,null,2))+'</details></details>').join('');
+}
+function factList(rows){
+ if(!rows?.length)return '';
+ return '<details><summary>冻结计算 · '+rows.length+' 项</summary><small>仅核验原文字面值与运算。对象、指标和单位由调查者声明。</small>'+
+  rows.map(f=>'<p><b>'+esc(f.id)+'</b> · '+(f.arithmetic_verified?
+    esc([f.subject,f.metric,f.op].filter(Boolean).join(' · '))+' = '+esc(f.result)+' '+esc(f.unit)+'<br>'+
+    f.inputs.map(i=>'#'+esc(i.source_id)+' '+esc(i.file)+' 行 '+esc(i.line)+' · '+esc(i.literal)).join(' / '):
+    '未通过核算')+'</p>').join('')+'</details>';
+}
 function delivery(x){
  if(!x)return '';
  const fees=x.usage.map(v=>'<p>'+esc(v.engine)+' '+esc(v.model)+' · 预留 '+usd(v.reserve_cents)+' · '+
@@ -43,6 +66,7 @@ function delivery(x){
   block(JSON.stringify(x.draft,null,2))+'</details>':'';
  return '<div class="panel"><div class="line"><b>交付 · '+esc(deliveryNames[x.status])+
   '</b><button id="deliveryExport">导出交付 JSON ↓</button></div>'+
+  comparison(x.reconciliation)+factList(x.facts)+
   (x.review?'<details><summary>D2 完整答复 · 待核实</summary>'+block(x.review)+'</details>':'')+
   fees+draft+(x.validation?'<details><summary>当前草稿校验 · 未自动验收</summary>'+block(JSON.stringify(x.validation,null,2))+'</details>':'')+(x.errors.length?'<details open><summary>修订问题 · '+x.errors.length+' 条</summary>'+
   x.errors.map(e=>block('#'+e.draft_id+' · '+e.reason)).join('')+'</details>':'')+
@@ -59,7 +83,7 @@ function audit(r){
  return '<div class="panel"><b>'+kinds[m.kind]+'</b> · '+
  (m.kind==='d2'?'D2 · '+m.snapshots+' 段原文 · '+m.pivot_count+' 个关键问题 · '+r.prompt.length+' 字符'+
  (m.selection?'<details><summary>交接范围 · 原文 '+m.snapshots+'/'+m.selection.local_sources+' · 计算 '+m.selection.check_ids.length+'/'+m.selection.local_checks+'</summary>按 D2 编号排列的本地原文编号 '+esc(m.selection.source_ids.join(', '))+'<br>本地计算编号 '+esc(m.selection.check_ids.join(', '))+
- (m.selection.gaps?.length?'<h3>未随简报交接的依赖</h3>'+block(JSON.stringify(m.selection.gaps,null,2)):'')+
+ (m.selection.gaps?.length?'<h3>依赖未声明、本地缺证或送审受限</h3>'+block(JSON.stringify(m.selection.gaps,null,2)):'')+
  (Object.keys(m.selection.covered_by||{}).length?'<h3>合并摘录 · 本地编号到覆盖它的编号</h3>'+block(JSON.stringify(m.selection.covered_by,null,2)):'')+'</details>':'')+
  '<p>本地调查 '+link(m.investigation)+' · 仅发送问题、待验命题（如有）、原文与核算。请检查选材与措辞，临时目录不提供强隔离。</p>'+
  (r.status==='done'&&!m.answer?'<p>答复格式异常，请核查原文。</p>':''):

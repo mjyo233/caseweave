@@ -1,6 +1,7 @@
 """Engineering assessments. Validate structure and provenance, never infer truth from a score."""
 import json
 
+from . import facts
 from .core import require
 
 VERSION = 4
@@ -54,7 +55,7 @@ REVISE = (
     "refs:本地编号数组}。复审引用见 local_refs，采纳或驳回需依据。格式异常的答复只能标 unresolved。"
     "仅在原关联判断需要纠正时提供 boundary_correction={identity_alignment,observed_relation,reason,refs}，"
     "说明关联依据，引用原正常和异常两个不同端点。不得为了升级判断强度而改关联。"
-    + RCA
+    + RCA + " 在 decisions 中按需引用本地计算。" + facts.CITE
 )
 
 
@@ -144,6 +145,7 @@ def _type(value):
 class _Validation:
     """Accumulate independent failures. Don't echo untrusted text in the diagnostics."""
     def __init__(self, state):
+        self.state = state
         self.count = len(state["sources"])
         self.registry = _registry(state)
         self.bound = context(state)
@@ -291,13 +293,18 @@ class _Validation:
             return
         for i, row in enumerate(rows[:n]):
             path = f"decisions[{i}]."
-            if not self.object(row, path, {"id","decision","reason","refs"}):
+            if not self.object(row, path, {"id","decision","reason","refs","fact_refs"}):
                 continue
             self.check(row, path, "id", lambda x: type(x) is int and x == i+1, f"题号整数 {i+1}")
             choices = ("accept","reject","unresolved") if "verdicts" in meta else ("unresolved",)
             self.check(row, path, "decision", lambda x: x in choices, "/".join(choices))
             self.check(row, path, "reason", text, "对照依据 1–1000 字")
-            self.references(row, path, empty=row.get("decision") == "unresolved")
+            refs = self.references(row, path, empty=row.get("decision") == "unresolved")
+            if "fact_refs" in row and refs is not None:
+                try:
+                    facts.validate(row["fact_refs"], self.state, refs)
+                except ValueError as error:
+                    self.error(path + "fact_refs", str(error), "与冻结事实不符")
 
     def _narrative_item(self, value):
         if text(value, None):

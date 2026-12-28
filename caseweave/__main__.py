@@ -41,6 +41,13 @@ def main():
         a=sub.add_parser(name)
         a.add_argument("project")
         if name=="add": a.add_argument("root")
+    asset=sub.add_parser("asset",help="本人管理本项目可引用的外部只读目录")
+    actions=asset.add_subparsers(dest="action",required=True)
+    for action in ("grant","revoke","list"):
+        item=actions.add_parser(action)
+        item.add_argument("project")
+        if action!="list": item.add_argument("alias")
+        if action=="grant": item.add_argument("directory")
     for name in ("web","demo"):
         sub.add_parser(name).add_argument("--port",type=int,default=8731)
     cfg=sub.add_parser("config")
@@ -92,6 +99,15 @@ def main():
             raise SystemExit(1)
         return
     book=Book(a.home)
+    if a.cmd=="asset":
+        from .assets import manage
+        try:
+            result=manage(book,a.action,a.project,getattr(a,"alias",None),getattr(a,"directory",None))
+        except (OSError, ValueError, RuntimeError) as exc:
+            ap.error(str(exc))
+        if result is not None:
+            print(json.dumps(result,ensure_ascii=False,indent=2))
+        return
     if a.cmd=="review":
         try:
             quick.run(book,a)

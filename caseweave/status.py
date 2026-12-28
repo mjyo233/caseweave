@@ -8,7 +8,7 @@ from pathlib import Path
 from . import routing
 from .core import Book, LIMIT, require
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 
 
 class Snapshot(Book):

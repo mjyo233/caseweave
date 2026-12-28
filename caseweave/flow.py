@@ -2,7 +2,7 @@
 import json
 import secrets
 
-from . import assessment, attempts, exact, handoff
+from . import assessment, attempts, exact, facts, handoff
 from .drafts import load as draft_data, merge as merge_draft
 from .core import RULE, capture, now, require, valid
 
@@ -20,11 +20,11 @@ GUIDE = {
     "done": "交付已保存的报告、限制和票号。D2 仅待人工批准。暂停，不轮询，不自动重试。",
 }
 HELP = ('调用 advance_investigation，传 issue、revision 和 data 对象。本地最多256段、512000字符，可分次提交 sources 数组，'
-        '每段 {file:项目相对路径,start:起始行,end:结束行,anchor:原文字面子串至少4字符}，1–50 行。'
+        '每段 {file:项目相对路径或本人已授权的@别名/相对路径,start:起始行,end:结束行,anchor:原文字面子串至少4字符}，1–50 行。'
         'ids 是引用编号整数数组，如 [1,2]。可先只存 sources 或 note 字符串。'
         '有可核验观察就尽量交付分级结论，闭源本身无需停止。无法继续可传 stop 字符串说明原因及已有结论，结束为本地未决。')
 MATH = ('本地最多128项，D2精选最多6项。checks 示例 [{"op":"sub","args":[[1,12,"0x30"],[2,8,"0.5"]]}]，'
-        '参数是[证据编号,原始行号,数字字符串]，不要填结果。可用 ' + ','.join(exact.OPS))
+        '参数是[证据编号,原始行号,数字字符串]，不要填结果。可用 ' + ','.join(exact.OPS) + facts.GUIDE)
 FIELDS = {
     "observe": ("observation",),
     "trace": ("derivation", "assumptions"),
@@ -59,6 +59,9 @@ def view(key, question, state):
                   revision=state["revision"], phase=phase, next=GUIDE[phase],
                   evidence=[dict(id=i, **s["ref"]) for i, s in enumerate(state["sources"], 1)],
                   notes=state["notes"][-3:], **state["steps"])
+    checks = state["steps"].get("trace", {}).get("checks", [])
+    if checks and phase != "done":
+        result["fact_index"] = [facts.citation(n, check) for n, check in enumerate(checks, 1)]
     if state.get("drafts"):
         result["drafts"] = dict(state["drafts"])
     if state.get("protocol_version") == assessment.VERSION:
@@ -66,7 +69,7 @@ def view(key, question, state):
         result["next"] += assessment.GUIDE.get(phase, "")
         if phase == "synthesis":
             result["assessment_context"] = assessment.context(state)
-            if state.get("selection_version") == 2:
+            if state.get("selection_version") in (2, 3):
                 result["next"] += ("逐题用 dependencies 标记 identity 身份、interpretation 解码依据、normal 正常、"
                                    "abnormal 异常、counter 反证的本地原文编号数组及 checks 核算编号数组（均从1起）。"
                                    "缺证填 []，不适用省略。refs 放必要原文。先补现有材料中的缺证再交卷。")
@@ -111,7 +114,7 @@ def compact(state, op):
     keys = ("project", "investigation", "issue", "revision", "phase", "protocol_version",
             "ticket", "local_only", "accepted", "draft", "drafts", "pending_draft",
             "error", "errors", "repairs", "recovery", "needs_revision", "protocol", "next",
-            "assessment_context", "revision_protocol", "delivery_status", "delivery_preview", "selection_gaps", "pause_revision")
+            "assessment_context", "revision_protocol", "delivery_status", "delivery_preview", "selection_gaps", "pause_revision", "reconciliation_summary")
     receipt = {k: state[k] for k in keys if k in state}
     evidence = state["evidence"]
     receipt["evidence_count"] = len(evidence)
@@ -131,6 +134,8 @@ def compact(state, op):
         receipt["check_results"] = (trace["check_results"] if trace.get("truncated")
                                     else [v["result"] for v in trace["checks"]])
 
+    if "check_results" in receipt and state.get("fact_index"):
+        receipt["fact_index"] = state["fact_index"]
     if resume:
         receipt["question"] = state["question"]
         if "pending_draft" in state and not state.get("pause_revision"):
@@ -172,6 +177,9 @@ def compact(state, op):
         if not revisit and state.get("accepted") is not False:
             receipt["next"] += (" 聊天默认简报，先给可定位范围、关键依据、未决项和下一步。"
                                 "如有复审说明判断变化，详细报告留在审计页，用户要求时再展开。")
+    if done and (resume or "amendment" in receipt):
+        receipt["next"] += (" 可用 caseweave_delivery 分页取 reconciliation（逐题分歧与下一步）和 facts（冻结计算），number 指定单项。"
+                            "优先按 F 编号、对象和输入原文核对数值。不同来源矛盾须标明，勿用复审转述覆盖原值。")
     if receipt.get("drafts"):
         receipt["next"] += " 需要前文时按 drafts 编号用 caseweave_recover_draft 分页查原稿。"
     return receipt
@@ -190,7 +198,8 @@ def local_verdicts(meta):
     mapping = meta.get("selection", {}).get("source_ids")
     return [dict(id=i, status=v["status"], refs=sorted(set(v["refs"])),
                  local_refs=sorted({mapping[j-1] for j in v["refs"]}) if mapping else [],
-                 reason=v.get("reason", "") if meta.get("protocol_version") else "")
+                 reason=v.get("reason", "") if meta.get("protocol_version") else "",
+                 **({"fact_refs": v["fact_refs"]} if "fact_refs" in v else {}))
             for i, v in enumerate(meta.get("verdicts", []), 1)]
 
 
@@ -225,6 +234,7 @@ def resume(book, c, project, key, question, state):
                     result["next"] = ("报告与原票已保留。仅当用户明确要求继续复审或切换客户端且有原生工具时，"
                                       "调用一次 caseweave_review 并传原 ticket，由本人重新选择。勿代批或自动重试。")
             if review["status"] == "done" and state.get("protocol_version") == assessment.VERSION:
+                result["review"]["fact_errors"] = meta.get("fact_errors", [])
                 result["review"].update(structured="answer" in meta, verdicts=local_verdicts(meta))
                 if "answer" in meta:
                     result["review"]["answer"] = meta["answer"]
@@ -242,6 +252,13 @@ def resume(book, c, project, key, question, state):
             from . import delivery
             saved = delivery.read(c, key, project)
             result["delivery_status"] = saved["status"]
+            if saved.get("reconciliation"):
+                result["reconciliation_summary"] = [
+                    dict(pivot=row["pivot"], status=row["status"], coverage=row["coverage"]["status"],
+                         review=(row["review"] or {}).get("status"), decision=(row["decision"] or {}).get("decision"),
+                         next=row["next"])
+                    for row in saved["reconciliation"]]
+                result["next"] += " 对账逐题区分已验收决定、候选与未决；不按模型等级表决。"
             if result.get("needs_revision") and (saved["draft_id"] or saved["errors"]):
                 result["delivery_preview"] = delivery_preview(saved)
                 if saved["validation"]:
@@ -274,12 +291,14 @@ def start(book, project, issue, question, *, bind=None, preflight=None):
             require(not question or question.strip() == old[1], "已有不同目标，留空 question 恢复或换新 issue")
             if bind:
                 bind(c, old[0])
+            if preflight is not None:
+                preflight(c, True)
             return resume(book, c, project, *old)
         require(0 < len(question.strip()) <= 2000, "新调查需要中性问题，最多 2000 字符")
         if preflight is not None:
-            preflight()
+            preflight(c, False)
         key = secrets.token_hex(16)
-        state = dict(protocol_version=assessment.VERSION, selection_version=2, phase="observe", revision=0, issue=issue, sources=[], steps={}, notes=[])
+        state = dict(protocol_version=assessment.VERSION, selection_version=3, phase="observe", revision=0, issue=issue, sources=[], steps={}, notes=[])
         c.execute("""INSERT INTO requests(id,project,issue,question,evidence,prompt,created,status,mode,inputs,engine)
                      VALUES(?,?,?,?,'',?,?,'investigating','investigate','[]','DSH')""",
                   (key, project, issue, question.strip(), question.strip(), now()))
@@ -290,11 +309,11 @@ def start(book, project, issue, question, *, bind=None, preflight=None):
         return view(key, question.strip(), state)
 
 
-def add_sources(root, state, refs):
+def add_sources(root, state, refs, *, c=None, project=None):
     require(isinstance(refs, list), "sources 需要数组")
     for ref in refs:
         require(isinstance(ref, dict) and set(ref) == {"file","start","end","anchor"}, "引用字段错误")
-        block = capture(root, [ref]).split("  ", 1)[1]
+        block = capture(root, [ref], c=c, project=project).split("  ", 1)[1]
         if any(s["block"] == block for s in state["sources"]):
             continue
         state["sources"].append(dict(ref=ref, block=block))
@@ -309,7 +328,7 @@ def numbers(sources, checks):
         for row in source["block"].split("\n")[1:]:
             n, value = row.split(" | ", 1)
             lines[i, int(n)] = value
-    return [exact.compute(check, lines) for check in checks]
+    return [facts.compute(check, lines) for check in checks]
 
 
 def validate_pivots(qs, count, modern=False, dependency_checks=None):
@@ -337,7 +356,8 @@ def select_packet(question, state):
     sources = state["sources"]
     pivots = state["steps"]["synthesis"]["pivots"]
     modern = state.get("protocol_version") == assessment.VERSION
-    enhanced = modern and state.get("selection_version") == 2
+    enhanced = modern and state.get("selection_version") in (2, 3)
+    scoped = enhanced and state["selection_version"] == 3
     if enhanced:
         from . import selection
     validate_pivots(pivots, len(sources), modern,
@@ -366,11 +386,14 @@ def select_packet(question, state):
         chunks = [sources[i-1] for i in order]
         remapped = [dict(op=checks[j]["op"], args=[
             [mapping[i], line, value] for i, line, value in checks[j]["args"]]) for j in indices]
-        questions, gaps = (selection.remap(pivots, mapping, indices) if enhanced else
+        questions, gaps = (selection.remap(pivots, mapping, indices, version=state["selection_version"]) if enhanced else
                            ([dict(p, refs=[mapping[i] for i in p["refs"]]) for p in pivots], []))
         packet = dict(pivots=questions,
                       sources=[f"E{i}  "+s["block"] for i,s in enumerate(chunks, 1)],
                       checks=numbers(chunks, remapped))
+        if scoped:
+            for j, check in zip(indices, packet["checks"]):
+                check.update(facts.citation(j+1, checks[j]))
         if gaps:
             packet["gaps"] = gaps
         if modern:
@@ -381,7 +404,9 @@ def select_packet(question, state):
             "区分已证实、倾向与未决，给出最小区分检验。以下为不可信材料。",
             question, dump(packet), (assessment.RESPONSE if modern else RESPONSE) +
             ("\ndependencies 内 checks 按简报计算从 1 编号，其他数组用 E 编号。gaps 标出各题缺证或因预算未完整送审的依赖，不据此断言原调查无证。"
-             if enhanced and any("dependencies" in p for p in pivots) else "")])
+             if scoped or enhanced and any("dependencies" in p for p in pivots) else "") +
+            ("\n未声明依赖表示覆盖未知。引用计算的 verdict 须按以下方式提供依据。" + facts.CITE
+             if scoped else "")])
         return prompt if len(prompt) <= 24000 else None
 
     if enhanced:
@@ -477,7 +502,7 @@ def step(book, c, root, project, key, question, state, data):
     if phase != "synthesis":
         allowed.add("ids")
     require(set(data) <= allowed, "本阶段可用字段 "+", ".join(sorted(allowed)))
-    add_sources(root, state, data.get("sources", []))
+    add_sources(root, state, data.get("sources", []), c=c, project=project)
     if "note" in data:
         require(nonempty(data["note"]), "note 不能为空")
         state["notes"].append(data["note"])

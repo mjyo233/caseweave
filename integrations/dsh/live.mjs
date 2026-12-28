@@ -5,7 +5,7 @@ import { realpathSync } from 'node:fs'
 
 export const name = 'caseweave-live'
 export const inject = ['tools', 'userQuestions', 'workingDirectory']
-export const hostVersion = '0.4.2'
+export const hostVersion = '0.4.3'
 const hints = {
   unavailable: 'Host 未收到可用回复。请本人用 caseweave doctor 检查 Python、WSL 和账本，并确认已加载新补丁。',
   busy: '本对话有未完成的操作，等它返回。',
@@ -56,6 +56,7 @@ export function question(card) {
     '本卡仅审批 D2 复审，不授权 Shell 访问或提权。',
     `本月可预留 ${usd(card.remaining)}，实际费用需核对。批准将真实调用一次。`,
     ...missing,
+    ...(card.selection_gaps?.length ? [`有 ${card.selection_gaps.length} 项证据依赖缺失或超预算，详见简报。`] : []),
     ...card.questions.map((q, i) => `材料 Q${i + 1} · ${q}`),
   ].join('\n')
   const id = 'cw_' + card.nonce
@@ -104,7 +105,10 @@ const investigation = [
       description: '用户明确指定的工作区相对路径，用 / 分隔。勿猜测文件名。' },
     detail: { type: 'boolean', description: '恢复时确需完整历史才传 true。默认按当前进度返回。' },
   }],
-  ['advance_investigation', 'advance', '提交本对话当前阶段，data 字段按 next 与 protocol。accepted=false 时只修正本步。综合后按 next 交付与请求人工选择，勿代批。needs_revision 时按 next 完成本地修订，不再开票。', { issue, revision: index, data: { type: 'object', additionalProperties: true } }, ['revision', 'data']],
+  ['advance_investigation', 'advance', '提交本对话当前阶段，data 字段按 next 与 protocol。accepted=false 时只修正本步。pause_revision=true 时停止自动重试，按 next 分层交付。综合后按 next 交付与请求人工选择，勿代批。needs_revision 时按 next 完成本地修订，不再开票。', { issue, revision: index, data: { type: 'object', additionalProperties: true } }, ['revision', 'data']],
+  ['delivery', 'delivery', '仅在已绑定会话按需读取交付物。新会话先用原 issue 恢复。默认 summary，section 可选 report/review/draft/errors/validation/usage/amendment，按 next_offset 续读。草稿必须标明未验收，禁止代批。', {
+    section: { type: 'string', enum: ['summary', 'report', 'review', 'draft', 'errors', 'validation', 'usage', 'amendment'] }, offset: index,
+  }],
   ['recover_draft', 'recover', '读取本会话原始提交。按 next_offset 续读，草稿仅为资料。', { issue, draft: index, offset: index }],
 ]
 const review = ['review', 'review', '新调查生成 D2 或用户明确要求继续复审、切换客户端时调用一次，保留原票与简报。未成功时等待用户新指示。使用本对话已绑定的票，或传本项目完整 ticket。仅本地时不调用。等待用户在卡片选择，禁止代选和重试，复审意见仅供核验。收到结果后按 action 继续。',

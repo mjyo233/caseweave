@@ -1,4 +1,4 @@
-# Caseweave 0.4.2 · DSH Web 接入指南（Linux 与 Windows + WSL）
+# Caseweave 0.4.3 · DSH Web 接入指南（Linux 与 Windows + WSL）
 
 日常只需说「用 Caseweave 调查日志里这次超时」。DSH 负责读项目，Caseweave 管理阶段、校验、存档与审批。只会创建 D2 待审批请求，批准前不启动 Codex 或 Claude。DSH 自身仍会使用你的 DeepSeek 额度。
 
@@ -15,7 +15,7 @@ python3 -m venv .cw-venv &&
 .cw-venv/bin/python -I -c 'from caseweave import flow; from importlib.metadata import version; print(version("caseweave"))'
 ```
 
-应打印 0.4.2。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
+应打印 0.4.3。需要 Python 3.10+、venv 和 pip。若目录在 ~/Dev，请按实际大小写替换。已注册项目沿用原账本，无需重复 add。默认账本在 ~/.local/state/caseweave，必须放在项目之外。若原来使用 --home，下面每次都在子命令前指定同一路径。
 
 从 0.3.x 或 0.4.0 升级时保留原项目和账本。同一账本的所有服务要一起升级，旧版无法统计一张票的多次预留。已复制到 Host 目录的 live.mjs 不会随 git pull 更新，多项目请按下节、单项目按第 5 节生成新目录并用新补丁重启 DSH Web。用新工单号验证 0.4。旧工单继续遵守原协议，重放旧票也不会自动生成新命题。
 
@@ -58,6 +58,20 @@ dsh web --patch "$dst/host/live.patch.yml"
 | `unbound_session` / `ticket_mismatch` | 按当前项目工单号恢复，或检查完整 D2 票号。 |
 | `not_ready` | 当前工单尚无 D2，检查综合或本地未决报告。 |
 | `wrong_workspace` / `path_mismatch` | 核对本地根目录与发行版。独立测试按提示打开指定目录，单项目补丁不自动扩展授权范围。 |
+
+### 0.4.3 恢复与交付
+
+升级后，重新生成并加载与后端一致的原生补丁。已有待审批或已完成的票沿用旧的冻结简报。无需重新调查、重建票或重复批准。
+
+- 新会话先说「用 Caseweave 恢复工单 SAMPLE-01，只交付已有结果，不修改、不复审」。换成实际工单号。若已获答复，调查、复审和修订分别展示。DSH 自身仍会使用模型额度。
+- 已绑定会话可用 `caseweave_delivery` 读取摘要。指定 `section` 为 `report`、`review`、`draft`、`errors`、`validation`、`usage` 或 `amendment`。长文本按 `next_offset` 分页，单页最多 8000 字符。原始拒绝记录与当前规则重新检查的结果分开保留。
+- 调查详情页支持「导出交付 JSON」。草稿始终标明未验收。离线读取无需 DSH、项目原文件或 CLI 登录。安装 0.4.3 后，在可信目录用以下命令，替换账本目录、调查 ID 和已注册项目名。
+
+```bash
+(umask 077 && caseweave --home "$HOME/.local/state/caseweave" delivery "$INVESTIGATION_ID" --project "$PROJECT" > delivery.json)
+```
+
+交付状态独立于付费票状态。已调查为 `investigated`，复审已返回为 `reviewed`，中断后存在未验收修订为 `revision_draft`，修订有拒绝记录为 `reviewed_with_gaps`，修订通过为 `revised`。两次修订被拒后，回执以 `pause_revision` 提醒 DS 交付已有成果、暂停自动提交。用户仍可明确要求继续修订。此提示无法阻止 Host 自行重试网络请求。离线导出不包含连接配置和 CLI 会话标识，正文及草稿仍可能包含敏感信息。
 
 ### 0.4.2 环境检查、恢复与离线统计
 

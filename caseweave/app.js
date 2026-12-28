@@ -13,16 +13,16 @@ const confidence={high:"高",medium:"中",low:"低"};
 const choices={accept:"采纳",reject:"驳回",unresolved:"未决"};
 const refs=ids=>ids?.length?ids.map(i=>'#'+esc(i)).join(' '):'未知';
 function assessments(rows){
- return (rows||[]).map(x=>'<h3>'+esc(x.component)+' · '+esc(x.level)+' '+levels[x.level]+
+ return (rows||[]).map(x=>'<h3>'+esc(x.component)+(x.component_ids?' · '+esc(x.component_ids.join('/')):'')+' · '+esc(x.level)+' '+levels[x.level]+
   ' · '+strengths[x.strength]+' · 可信度'+confidence[x.confidence]+'</h3>'+esc(x.finding)+
   '<br>'+esc(x.reason)+' · '+refs(x.refs)+(x.implementation?' · 实现 '+refs(x.implementation):'')+(x.validation?' · 验证 '+refs(x.validation):'')).join('');
 }
 function engineering(m){
  const s=m.steps,b=s.trace?.boundary,a=m.amendment;
- const components=(s.observe?.materials||[]).map(x=>'<p><b>'+esc(x.component)+' · '+boxLabels[x.visibility]+
+ const components=(s.observe?.materials||[]).map(x=>'<p><b>'+esc(x.component_id?x.component_id+' · ':'')+esc(x.component)+' · '+boxLabels[x.visibility]+
   '</b> · '+esc(Object.entries(x.access).map(([k,v])=>k+'='+v).join(' / '))+'<br>'+esc(x.basis)+' · '+refs(x.refs)+'</p>').join('');
  const interval=b?'<p>'+esc(b.contract)+'<br>最后正常 '+refs(b.last_good)+' → 首个异常 '+refs(b.first_bad)+
-  ' · '+esc(b.alignment)+'<br>'+esc(b.identity)+'<br>限制 · '+esc(b.gap)+'</p>':'';
+  ' · 对象关联 '+esc(b.identity_alignment??b.alignment)+' · 观测关系 '+esc(b.observed_relation??'未记录')+'<br>'+esc(b.identity)+'<br>限制 · '+esc(b.gap)+'</p>':'';
  const questions=(s.synthesis?.pivots||[]).map((p,i)=>{
   const v=a?.verdicts[i],d=a?.decisions[i];
   return '<h3>Q'+(i+1)+' · '+esc(p.question)+'</h3>'+
@@ -31,19 +31,36 @@ function engineering(m){
    (d?'DS '+choices[d.decision]+' · '+esc(d.reason)+' · '+refs(d.refs):'');
  }).join('');
  return (a?'<h2>综合修订</h2>'+block(a.report)+assessments(a.rca)+'<h3>剩余缺口与验证</h3>'+block(a.gaps+'\n'+a.next_test):'')+
-  components+interval+(a?'<details><summary>初稿分级</summary>'+assessments(s.synthesis.rca)+'</details>':assessments(s.synthesis?.rca))+questions;
+  components+interval+(a?.boundary_correction?'<h3>边界修正 · 保留原判断</h3>'+block(JSON.stringify(a.boundary_correction,null,2)):'')+(a?'<details><summary>初稿分级</summary>'+assessments(s.synthesis.rca)+'</details>':assessments(s.synthesis?.rca))+questions;
+}
+const deliveryNames={investigated:'已调查',reviewed:'已复审',revision_draft:'修订草稿待验收',reviewed_with_gaps:'已复审，修订未验收',revised:'已综合修订'};
+function delivery(x){
+ if(!x)return '';
+ const fees=x.usage.map(v=>'<p>'+esc(v.engine)+' '+esc(v.model)+' · 预留 '+usd(v.reserve_cents)+' · '+
+  (v.actual_cents==null?'未结算':'实付 '+usd(v.actual_cents))+'</p>'+
+  '<details><summary>本次用量</summary>'+block(v.usage?JSON.stringify(v.usage,null,2):'用量未知')+'</details>').join('');
+ const draft=x.draft?'<details><summary>草稿 #'+esc(x.draft_id)+' · 未验收，仅供核对</summary>'+
+  block(JSON.stringify(x.draft,null,2))+'</details>':'';
+ return '<div class="panel"><div class="line"><b>交付 · '+esc(deliveryNames[x.status])+
+  '</b><button id="deliveryExport">导出交付 JSON ↓</button></div>'+
+  (x.review?'<details><summary>D2 完整答复 · 待核实</summary>'+block(x.review)+'</details>':'')+
+  fees+draft+(x.validation?'<details><summary>当前草稿校验 · 未自动验收</summary>'+block(JSON.stringify(x.validation,null,2))+'</details>':'')+(x.errors.length?'<details open><summary>修订问题 · '+x.errors.length+' 条</summary>'+
+  x.errors.map(e=>block('#'+e.draft_id+' · '+e.reason)).join('')+'</details>':'')+
+  '<small>导出包含报告与复审内容，分享前请核对敏感信息。</small></div>';
 }
 function audit(r){
  const m=r.packet;
  if(!m.kind)return '';
  if(m.kind==='investigation')return '<div class="panel"><b>调查 · '+esc(m.phase)+'</b> · v'+esc(m.revision)+' · '+m.sources.length+' 段原文'+
- (m.ticket?'<br>D2 '+link(m.ticket):'')+engineering(m)+'<details><summary>阶段、计算与冻结原文</summary>'+block(JSON.stringify(m,null,2))+'</details></div>';
+ (m.ticket?'<br>D2 '+link(m.ticket):'')+delivery(r.delivery)+engineering(m)+'<details><summary>阶段、计算与冻结原文</summary>'+block(JSON.stringify(m,null,2))+'</details></div>';
 
  const links=ids=>ids.map(link).join(' ');
  const ids=JSON.parse(r.inputs);
  return '<div class="panel"><b>'+kinds[m.kind]+'</b> · '+
  (m.kind==='d2'?'D2 · '+m.snapshots+' 段原文 · '+m.pivot_count+' 个关键问题 · '+r.prompt.length+' 字符'+
- (m.selection?'<details><summary>交接范围 · 原文 '+m.snapshots+'/'+m.selection.local_sources+' · 计算 '+m.selection.check_ids.length+'/'+m.selection.local_checks+'</summary>按 D2 编号排列的本地原文编号 '+esc(m.selection.source_ids.join(', '))+'<br>本地计算编号 '+esc(m.selection.check_ids.join(', '))+'</details>':'')+
+ (m.selection?'<details><summary>交接范围 · 原文 '+m.snapshots+'/'+m.selection.local_sources+' · 计算 '+m.selection.check_ids.length+'/'+m.selection.local_checks+'</summary>按 D2 编号排列的本地原文编号 '+esc(m.selection.source_ids.join(', '))+'<br>本地计算编号 '+esc(m.selection.check_ids.join(', '))+
+ (m.selection.gaps?.length?'<h3>未随简报交接的依赖</h3>'+block(JSON.stringify(m.selection.gaps,null,2)):'')+
+ (Object.keys(m.selection.covered_by||{}).length?'<h3>合并摘录 · 本地编号到覆盖它的编号</h3>'+block(JSON.stringify(m.selection.covered_by,null,2)):'')+'</details>':'')+
  '<p>本地调查 '+link(m.investigation)+' · 仅发送问题、待验命题（如有）、原文与核算。请检查选材与措辞，临时目录不提供强隔离。</p>'+
  (r.status==='done'&&!m.answer?'<p>答复格式异常，请核查原文。</p>':''):
  m.history?'引用 '+m.snapshots+' 组原文，新增 '+m.included.length+' 项 · '+r.prompt.length+' 字符'+
@@ -95,7 +112,7 @@ function content(r){
  (ids.length?'<h3>引用分支 · '+ids.length+'</h3><div class="row">'+ids.map(link).join('')+'</div><details><summary>查看本轮实际请求快照</summary>'+block(r.prompt)+'</details>':'')+
  (r.parent?'<h3>续接会话</h3>'+link(r.parent):'')+
  (r.evidence?'<h3>原文快照</h3>'+block(r.evidence):'')+
- (r.reply?'<h3>'+(r.status==='rejected'?'退回原因':r.packet.amendment?'原始报告':'结果与记录')+'</h3>'+block(r.reply):'')+
+ (r.reply?'<h3>'+(r.status==='rejected'?'退回原因':(r.delivery||r.packet.amendment)?'原始报告':'结果与记录')+'</h3>'+block(r.reply):'')+
  r.events.filter(e=>e.action.startsWith('验证')||e.action==='人工复核').map(e=>'<h3>'+esc(e.action)+'</h3>'+block(e.body)).join('')+
  (!ids.length&&!r.evidence&&!r.reply?'<p>此次只提交问题，打开「请求全文」查看。</p>':'');
 }
@@ -123,7 +140,14 @@ function render(){
  '<textarea aria-label="备注" placeholder="复核意见、判断变更或退回原因" id="note" rows="2"></textarea><div class="row"><button id="noteBtn">追加意见</button>'+
  (pending?'<button id="reject">退回补证</button><button class="primary" id="run">'+(book.demo?'模拟批准':'批准并调用一次')+'</button>':(pay?'<button class="primary" id="settle">登记费用</button>':'')+(r.session&&r.status==='done'?'<button id="follow">续接本会话</button>':''))+'</div></div>';
  $('copy').onclick=async()=>{await navigator.clipboard.writeText(r.id);toast('已复制，回 DSH 用 review_result 查询')};
- $('export').onclick=()=>{let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)],{type:'application/json'}));a.download=r.project+'-'+r.issue+'-'+r.id.slice(0,8)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)};
+ function download(value,suffix=''){
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(value,null,2)],{type:'application/json'}));
+  a.download=r.project+'-'+r.issue+'-'+r.id.slice(0,8)+suffix+'.json';
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+ }
+ $('export').onclick=()=>download(r);
+ if(r.delivery)$('deliveryExport').onclick=()=>download(r.delivery,'-delivery');
  $('noteBtn').onclick=()=>act('note');
  if(pending){
  if(['blind','d2'].includes(r.packet.kind))$('scope').disabled=true;

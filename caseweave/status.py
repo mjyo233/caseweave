@@ -8,7 +8,7 @@ from pathlib import Path
 from . import routing
 from .core import Book, LIMIT, require
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 
 
 class Snapshot(Book):
@@ -82,6 +82,12 @@ def inspect(config, request=None, project=None):
                 action = {"running":"仍在执行，勿重复派发。","pending":"等待本人决定是否复审。",
                           "failed":"查看失败原因，确认计费与权限后由本人决定是否恢复。短时间勿自动重试。",
                           "done":"可读取修订结果。" if data["revised"] else "已复审，恢复本地调查查看下一步。"}.get(ticket["status"],action)
+            if state["phase"] == "done":
+                from . import delivery
+                saved = delivery.read(c, bound[1], project)
+                data.update(delivery_status=saved["status"], draft_id=saved["draft_id"])
+                if saved["status"] in ("revision_draft", "reviewed_with_gaps"):
+                    action = "原报告与复审已保存。可用 caseweave_delivery 读取未验收草稿和缺口，勿重新复审。"
             return dict(data,status="ok",action=action+" 本次只报告状态，不执行其他操作。")
         finally:
             c.close()

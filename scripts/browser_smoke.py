@@ -1,8 +1,47 @@
 """CI-only offline browser smoke. No real model or user data."""
+import json
+from pathlib import Path
+import secrets
 import subprocess
+import threading
 import sys
 
 from playwright.sync_api import sync_playwright
+
+
+def check_delivery(page):
+    # A separate local ledger with a rejected revision and an already recorded answer.
+    root = Path(__file__).resolve().parents[1]
+    sys.path[:0] = [str(root / "tests"), str(root)]
+    from test_assessment import Assessment, revision
+    from caseweave.web import ThreadingHTTPServer, handler
+
+    case = Assessment()
+    case.setUp()
+    try:
+        ticket = case.finish()
+        case.submit(4, dict(revision(ticket), report="<img>draft", gaps=""), False)
+        token = secrets.token_urlsafe(32)
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler(case.b, token, True)) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                page.goto(f"http://127.0.0.1:{server.server_port}/#{token}")
+                page.locator(f'#list [data-id="{case.key}"]').click()
+                page.get_by_text("交付 · 已复审，修订未验收", exact=True).wait_for()
+                page.locator("#detail summary").filter(has_text="未验收，仅供核对").click()
+                assert page.locator("#detail img").count() == 0
+                with page.expect_download() as download:
+                    page.locator("#deliveryExport").click()
+                data = json.loads(download.value.path().read_bytes())
+                assert data["draft"]["report"] == "<img>draft"
+                assert not data["draft_accepted"] and data["review"]
+                assert len(case.b.detail(ticket)["attempts"]) == 1
+            finally:
+                server.shutdown()
+                thread.join()
+    finally:
+        case.doCleanups()
 
 
 def smoke(url):
@@ -49,6 +88,7 @@ def smoke(url):
         page.get_by_text("退回原因").wait_for()
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth") <= 390
+        check_delivery(page)
         assert not errors, errors
         browser.close()
 

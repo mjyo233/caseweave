@@ -51,6 +51,9 @@ def main():
     for field in ("session","investigation","review"):
         report.add_argument(field)
     sub.add_parser("doctor",help="只读检查账本及当前客户端路径").add_argument("--project")
+    delivery=sub.add_parser("delivery",help="只读导出调查、复审、未验收草稿及费用 JSON")
+    delivery.add_argument("investigation", help="完整调查 ID")
+    delivery.add_argument("--project",help="核对项目")
     x=sub.add_parser("recover")
     x.add_argument("ticket")
     x.add_argument("--attempt",type=int,default=1,help="确认已停止的调用编号")
@@ -63,6 +66,14 @@ def main():
                 serve(seed(Path(d).resolve()),a.port,True)
         else:
             serve(Book(a.home),a.port)
+        return
+    if a.cmd=="delivery":
+        import sqlite3
+        from .delivery import export
+        try:
+            print(json.dumps(export(a.home,a.investigation,a.project),ensure_ascii=False,indent=2))
+        except (OSError, sqlite3.Error, KeyError, TypeError, ValueError):
+            ap.error("无法导出。请核对账本路径、项目、完整调查 ID 和复审关联。")
         return
     if a.cmd=="report":
         from .report import run

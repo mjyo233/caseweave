@@ -69,7 +69,11 @@ def handler(book,token,demo):
                             book.finish(key,reply,"demo-"+key if req.get("scope")=="workspace" else "","模拟调用，未使用 API")
                         else:
                             threading.Thread(target=execute,args=(book,key),daemon=True).start()
-                self.send(200,book.detail(key))
+                item = book.detail(key)
+                if item["packet"].get("kind") == "investigation" and item["status"] == "done":
+                    from .delivery import export
+                    item["delivery"] = export(book.home, key, item["project"])
+                self.send(200,item)
             except (ValueError,KeyError,TypeError,AttributeError) as e:
                 self.send(400,{"error":str(e)})
     return API

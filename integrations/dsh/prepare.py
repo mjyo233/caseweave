@@ -17,7 +17,7 @@ from caseweave import dsh, flow, handoff, quick
 from caseweave.core import Book, now, require, valid
 
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 
 
 def load_source(home, key):

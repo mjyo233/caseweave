@@ -35,6 +35,7 @@ def inspect(book, c, row, config):
     return dict(ticket=key, project=row["project"], issue=row["issue"], investigation=source["id"],
                 digest=hashlib.sha256(prompt.encode()).hexdigest(), chars=len(prompt),
                 evidence=len(selection["source_ids"]), checks=len(selection["check_ids"]),
+                selection_gaps=selection.get("gaps", []),
                 questions=[quick.display(q["question"])[:160] +
                            (" · 待验命题 " + quick.display(q["claim"]["statement"]) if "claim" in q else "")
                            for q in state["steps"]["synthesis"]["pivots"]])

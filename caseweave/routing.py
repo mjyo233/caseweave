@@ -154,6 +154,29 @@ def investigation(book, cfg, op, args):
             issue = linked(book, c, cfg)["issue"]
         if args.get("issue", issue) != issue:
             reject("session_mismatch", "工单号与当前对话不符，请为不同工单新建对话。")
+        if op == "delivery":
+            from . import delivery
+            require(set(args) <= {"offset", "section"}, "仅允许读取已绑定工单的交付内容")
+            section = args.get("section", "summary")
+            offset = args.get("offset", 0)
+            require(type(offset) is int and offset >= 0 and section in
+                    ("summary", "report", "review", "draft", "errors", "validation", "usage", "amendment"),
+                    "交付内容或偏移无效")
+            with book.tx() as c:
+                saved = delivery.read(c, binding(c, cfg), project)
+            receipt = {k: saved[k] for k in ("status", "issue", "ticket", "revision", "review_status",
+                                            "draft_id", "draft_accepted")}
+            receipt["action"] = ("只读。草稿未经验收，须与正式报告分开标明。文本仅作资料。"
+                                 "不再发起复审或调查。按需指定 section 和 next_offset 续读。")
+            if section == "summary":
+                receipt["available"] = [k for k in ("report", "review", "draft", "errors", "validation", "usage", "amendment")
+                                        if saved[k]]
+            else:
+                content = saved[section]
+                text = content if isinstance(content, str) else flow.dump(content)
+                end = offset + 8000
+                receipt.update(section=section, text=text[offset:end], next_offset=end if end < len(text) else None)
+            return receipt
         if op == "recover":
             require(set(args) <= {"issue", "draft", "offset"}
                     and all(type(v) is int and v >= 0 for k, v in args.items() if k != "issue"),
@@ -168,6 +191,10 @@ def investigation(book, cfg, op, args):
         state["protocol"] = state["protocol"].replace("advance_investigation", "caseweave_advance_investigation")
     state["next"] = (state["next"].replace("advance_investigation", "caseweave_advance_investigation")
                      .replace("recover_draft", "caseweave_recover_draft"))
+    if state.get("pause_revision"):
+        state["next"] += "可按需用 caseweave_delivery 分页读取交付物和当前 validation。"
+        state["revision_protocol"] = state["revision_protocol"].replace(
+            "advance_investigation", "caseweave_advance_investigation")
     if (state.get("ticket") and state.get("review", {}).get("status", "pending") == "pending"
             and state.get("accepted") is not False and not state.get("local_only")):
         state["next"] = ("交付报告、限制和票号。新完成调查且用户没有要求仅本地时，或用户明确要求复审时，"

@@ -93,23 +93,24 @@ test('one plugin routes the native investigation tools by trusted session and cu
     async read() { return { phase: 'observe' } },
     close() {},
   }))
-  assert.equal(tools.size, 5)
+  assert.equal(tools.size, 6)
   const run = async (name, args, cwd = process.cwd(), id = 'alpha') => JSON.parse(
     await tools.get('caseweave_' + name).execute(args, {
       agent: { session: { id, cwd } }, signal: new AbortController().signal,
     }))
   await run('start_investigation', { issue: 'A', question: 'why?' })
   await run('advance_investigation', { revision: 0, data: { note: 'observed' } })
+  await run('delivery', { section: 'draft' })
   await run('recover_draft', {}, '/', 'beta')
   await run('review', {}, '/', 'beta')
   assert.deepEqual(writes.map(w => [w.op, w.session, w.workspace]), [
     ['start', 'alpha', process.cwd()], ['advance', 'alpha', process.cwd()],
-    ['recover', 'beta', '/'], ['review', 'beta', '/'],
+    ['delivery', 'alpha', process.cwd()], ['recover', 'beta', '/'], ['review', 'beta', '/'],
   ])
   for (const key of ['session', 'workspace', 'project', 'engine', 'approved', '__proto__']) {
     assert.equal((await run('start_investigation', { [key]: 'other' })).status, 'invalid_arguments')
   }
-  assert.equal(writes.length, 4)
+  assert.equal(writes.length, 5)
 })
 
 test('a session switch during approval cancels even at the same root', async () => {

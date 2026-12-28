@@ -193,7 +193,11 @@ def setup(args):
     print(note+'\n启动信息 → '+str(work/'start.txt'),flush=True)
     if args.prepare_only:
         return
-    if args.linux:
+    return launch(root, patchfile, args.linux)
+
+
+def launch(root, patchfile, linux):
+    if linux:
         return subprocess.call(['dsh','web','--patch',patchfile],cwd=root)
     code="""$ErrorActionPreference='Stop'
 $cli = Get-Command -Name dsh.cmd,dsh.exe,dsh.ps1 -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1

@@ -11,7 +11,8 @@ from playwright.sync_api import sync_playwright
 
 def check_delivery(page):
     # A separate local ledger with a rejected revision and an already recorded answer.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+    root = Path(__file__).resolve().parents[1]
+    sys.path[:0] = [str(root / "tests"), str(root)]
     from test_assessment import Assessment, revision
     from caseweave.web import ThreadingHTTPServer, handler
 

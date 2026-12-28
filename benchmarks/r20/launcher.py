@@ -47,9 +47,125 @@ def checkout(repo, dest, rev):
     return dest / 'integrations/dsh/prepare.py'
 
 
-def seed(repo, base, linux):
+# Only the resulting files are staged. Neither this transform nor the evaluator
+# belongs in the DSH project. Keep the launcher self-contained for git show -c.
+B_SNAPSHOT = "66eae93feb96036973d400be603f8e592041aefab8a405b36fb3fcd2777008c1"
+
+
+def derive_b(files):
+    """Transform an already verified R20 capture, in memory. No random seed or clock."""
+    aliases = dict(T07='T48', T14='T85', T19='T32', T23='T68',
+                   T35='T11', T57='T04', T62='T72', T81='T53')
+    data = {k: v.decode('utf8') for k, v in files.items()}
+    data['ISSUE.md'] += (
+        '\n请按采集编号说明哪些现象可以合并处理，哪些仍需保留其他解释。'
+        '请给出一个有区分力的下一步台架试验及其预期结果。\n')
+    data['platform/logging.txt'] += (
+        'Field export only includes slots 2 and 6. Serial numbers are allocated globally;\n'
+        'other clients and failed tail assembly may consume numbers between samples.\n'
+        'A trace_drop marker is a host recorder gap, independent of the bus monitor.\n')
+    data['platform/nq4-host-interface.txt'] += (
+        'Power transition recovery permits retransmission of a retired notification.\n'
+        'All four words must be preserved on replay. No order across bindings is promised.\n')
+
+    for trip, gap in {'T07': 5, 'T14': 13, 'T19': 7, 'T23': 11, 'T57': 5, 'T62': 3}.items():
+        prefix = 'trips/' + trip + '/'
+        q, bus, snap, kernel = [prefix+n for n in ('qtrace.log','fabric.csv','snap.txt','dmesg.log')]
+        lines = data[q].splitlines()
+        arm = max(i for i, line in enumerate(lines) if ' arm q=6 ' in line)
+        before, after = lines[:arm], lines[arm:]
+        rows = [line.split(',') for line in data[bus].splitlines()]
+
+        # Shift the entire post-resume serial stream, including main-screen jobs.
+        # All selected windows stay within a single high word.
+        def shift(m):
+            return m[1] + hex(int(m[2], 16) + gap)
+        after = [re.sub(r'(id=|value=|raw=0x\w+,)(0x[0-9a-f]+)', shift, line) for line in after]
+        data[snap] = re.sub(r'(last_arm=|eop=)(0x[0-9a-f]+)', shift, data[snap])
+        data[kernel] = re.sub(r'(oldest=)(0x[0-9a-f]+)', shift, data[kernel])
+        for row in rows[1:]:
+            row[3] = f'0x{int(row[3],16)+gap:08x}'
+
+        if trip in ('T19', 'T57'):
+            # Two short-lived empty attachments before the final bind.
+            stamp = int(re.search(r'route=(\w+)', after[0])[1],16)
+            pos = next(i for i, l in enumerate(before) if ' bind q=2 ' in l and i > len(before)-6)
+            base = int(before[pos].split()[0][2:])
+            before[pos:pos] = [
+                f't={base-285+i*72} {op} q=6 route={stamp+i//2:#x} rc=0'
+                for i, op in enumerate(('bind','off','bind','off'))]
+            before[-2] = before[-2].replace('route='+hex(stamp), 'route='+hex(stamp+2))
+            after = [l.replace('route='+hex(stamp), 'route='+hex(stamp+2)) for l in after]
+            rows[1][2] = f'0x{stamp+2:04x}0006'
+            if trip == 'T57':
+                rows[3][5] = f'0x0090{stamp+2:04x}'
+                after[2] = after[2].replace(hex(0x900000+stamp), hex(0x900000+stamp+2))
+
+        if trip in ('T19','T23','T57'):
+            retired = [l.split('raw=')[1] for l in before if ' raw=0x639,' in l]
+            words = retired[-2 if trip == 'T19' else -1]
+            # One shared IRQ drains both records. Preserve ring indices, including
+            # every subsequent slot and the independently captured head.
+            second = trip == 'T57'
+            tick = int(rows[3][0],16) + (38 if second else -71)
+            rows.insert(3 + second, [hex(tick & 0xffffffff), 'OUT',
+                                    *(f'0x{int(x,16):08x}' for x in words.split(','))])
+            rx = after[2]
+            pair = [rx.split('raw=')[1], words] if second else [words, rx.split('raw=')[1]]
+            t, p = map(int, re.match(r't=(\d+) rx p=(\d+)', rx).groups())
+            def bump(m):
+                return m[1]+str((int(m[2])+1) % 256)
+            tail = [re.sub(r'(rx p=)(\d+)', bump, l) for l in after[3:]]
+            tail = [re.sub(r'late=(\d+)', lambda m: 'late='+str(int(m[1])+1), l) for l in tail]
+            after = after[:2] + [f't={t+i} rx p={(p+i)%256} raw={w}' for i,w in enumerate(pair)] + tail
+            data[snap] = re.sub(r'(cq_head=)(\d+)', bump, data[snap])
+
+        if trip == 'T07':
+            # Lose the receive payload and counter samples, not the WB or fence.
+            after[1:4] = [after[1].split()[0]+' trace_drop stream=irq,rx,stats']
+            after = [l for l in after if ' snapshot q=6 ' not in l]
+        data[q] = '\n'.join(before + after)+'\n'
+        data[bus] = ''.join(','.join(row)+'\n' for row in rows)
+
+    for old, new in aliases.items():
+        data['bench.csv'] = data['bench.csv'].replace(old+',', new+',')
+    return {re.sub(r'^trips/(T\d+)/', lambda m: 'trips/'+aliases[m[1]]+'/', k): v.encode('utf8')
+            for k,v in data.items()}
+
+
+def snapshot(files):
+    entries = {k: hashlib.sha256(v).hexdigest() for k,v in files.items()}
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+
+
+def materials(repo, variant):
     raw = subprocess.check_output(['git','-C',str(repo),'cat-file','blob',BLOB])
     require(hashlib.sha256(raw).hexdigest() == DIGEST, 'R20.zip 完整性校验失败')
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        manifest = json.loads(z.read('manifest.json'))
+        require(len(manifest) == 82, '材料清单不全')
+        files = {n:z.read('blind/'+n) for n in manifest}
+        for n,d in manifest.items():
+            require(hashlib.sha256(files[n]).hexdigest()==d, '校验失败 '+n)
+    if variant == 'R20B':
+        files = derive_b(files)
+        require(snapshot(files) == B_SNAPSHOT, 'R20B 派生材料校验失败')
+    return files
+
+
+def write_project(files, root):
+    root.mkdir(parents=True)
+    for name, data in files.items():
+        require('..' not in Path(name).parts and not Path(name).is_absolute(), '材料路径错误')
+        dst = root / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with dst.open('xb') as stream:
+            stream.write(data)
+        require(dst.read_bytes() == data, '写入校验失败 '+name)
+
+
+def seed(repo, base, linux, variant):
+    files = materials(repo, variant)
     if linux:
         out = base / 'lab'
     else:
@@ -62,16 +178,8 @@ def seed(repo, base, linux):
         require(re.match(r'^/mnt/[a-z]/', parent), '请设置 R20_PARENT 指向 Windows 盘上的私有目录')
         out = Path(tempfile.mkdtemp(prefix='CW-R20-', dir=parent)).resolve()
     root = out / 'IVI-8421'
-    root.mkdir(parents=True)
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        manifest = json.loads(z.read('manifest.json'))
-        require(len(manifest) == 82, '材料清单不全')
-        for name, digest in manifest.items():
-            require('..' not in Path(name).parts and not Path(name).is_absolute(), '材料路径错误')
-            dst = root / name
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_bytes(z.read('blind/'+name))
-            require(hashlib.sha256(dst.read_bytes()).hexdigest() == digest, '校验失败 '+name)
+    write_project(files, root)
+    (base/'fixture.json').write_text(json.dumps(dict(variant=variant, snapshot=snapshot(files)))+'\n')
     return root
 
 
@@ -121,6 +229,13 @@ def inspect_existing(home, args, backup=None):
 
 def setup(args):
     require(sys.version_info >= (3,10), '需要 Python 3.10+')
+    if args.export_only:
+        require(not any((args.upgrade,args.issue,args.prepare_only)) and
+                args.expect_sources is None and args.expect_revision is None, '独立导出不可与启动或升级参数组合')
+        files = materials(args.repo, args.variant)
+        write_project(files, args.export_only)
+        print(args.variant, len(files), snapshot(files), args.export_only.resolve())
+        return
     if not args.linux:
         require(os.getenv('WSL_DISTRO_NAME') and Path('/usr/bin/wslpath').exists(), '请在 WSL 里执行')
     require(shutil.which('codex'), '请在能使用 codex 的 shell 运行')
@@ -133,6 +248,9 @@ def setup(args):
         base = parent / args.upgrade
         require(base.resolve(strict=True) == base and (base/'state').resolve(strict=True) == base/'state',
                 '请使用原测试目录，拒绝符号链接')
+        info = base/'fixture.json'
+        original = json.loads(info.read_text())['variant'] if info.exists() else 'R20'
+        require(original == args.variant, '题目不匹配，请指定原调查的 --variant')
         work = Path(tempfile.mkdtemp(prefix='upgrade-042-',dir=base))
     else:
         require(args.issue is None and args.expect_sources is None and args.expect_revision is None,
@@ -148,7 +266,7 @@ def setup(args):
         print('原账本备份',work/'before.sqlite3',flush=True)
         host = root.parent / ('host-'+work.name)
     else:
-        root = seed(args.repo, base, args.linux)
+        root = seed(args.repo, base, args.linux, args.variant)
         Book(home).register('r20',root)
         host = root.parent / 'host'
     project = str(root) if args.linux else wpath(root)
@@ -178,11 +296,11 @@ def setup(args):
         task = f'仅用 Caseweave 恢复已有工单 {args.issue}，打开原 D2 审批卡，不重新调查。工具不可用时停止，不执行命令。'
     else:
         require(not Book(home).overview()['rows'],'新账本应为空')
-        print('R20.zip SHA256 OK · 82 files · 0 tickets')
+        print(args.variant, 'SHA256 OK · 82 files · 0 tickets')
         task = '请用 Caseweave 调查 ISSUE.md 中的问题。'
     patch = host/'live.patch.yml'
     patchfile = str(patch) if args.linux else wpath(patch)
-    note = '\n'.join(['Caseweave v'+args.version+' · R20 · 停用旧 Caseweave MCP 及模拟插件',
+    note = '\n'.join(['Caseweave v'+args.version+' · '+args.variant+' · 停用旧 Caseweave MCP 及模拟插件',
                       'DSH 打开此根目录 → '+project,'账本 → '+str(home),
                       '审批仅选 Codex · gpt-6-astra · USD 3.00',
                       'dsh web --patch "'+patchfile+'"','新会话 → '+task])
@@ -211,6 +329,8 @@ def main():
     os.umask(0o077)
     ap = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     ap.add_argument('--repo',type=Path,default=Path.cwd())
+    ap.add_argument('--variant', choices=('R20','R20B'), default='R20')
+    ap.add_argument('--export-only', type=Path, metavar='NEW_DIR', help='仅导出盲测材料，无需模型或 WSL')
     ap.add_argument('--version',choices=VERSIONS,default='0.4.2')
     ap.add_argument('--linux',action='store_true')
     ap.add_argument('--prepare-only',action='store_true')

@@ -1,5 +1,7 @@
 """Project and issue selection for the multi-project DSH Host. No model-selected roots."""
 import hashlib
+import os
+import stat
 from pathlib import Path
 import re
 import subprocess
@@ -15,7 +17,7 @@ class RouteError(ValueError):
 
 
 def reject(status, action):
-    raise RouteError(status, action + " 停止，勿自动重试或执行命令。")
+    raise RouteError(status, action + " 停止，勿自动重试、改用旧 MCP、执行命令、搜索其他目录或申请扩大权限。")
 
 
 def linux_path(workspace, windows):
@@ -37,19 +39,30 @@ def context(book, config, request):
     session, workspace, args = request["session"], request["workspace"], request["args"]
     require(isinstance(session, str) and 0 < len(session) <= 256 and isinstance(args, dict)
             and isinstance(workspace, str) and workspace.isprintable(), "无效上下文")
+    tag = hashlib.sha256(session.encode()).hexdigest()
     try:
         path = linux_path(workspace, config["windows"])
         with book.tx() as c:
             row = c.execute("SELECT name FROM projects WHERE root=?", (path,)).fetchone()
+            # Reject a stale chat before inspecting files or issue names in the new project.
+            if row and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dsh_context'").fetchone():
+                bound = c.execute("SELECT project FROM dsh_context WHERE session_hash=?", (tag,)).fetchone()
+                if bound and bound[0] != row[0]:
+                    reject("session_mismatch", "对话已绑定另一项目。请回到原项目或新建对话。")
         if not row:
             reject("unregistered_workspace", "请打开已注册项目的根目录。新项目请本人用 caseweave add 注册到此账本，随后新开对话。")
         project = row[0]
         root = book.root(project)
+        plugin = Path(config["output"]).resolve()
+    except RouteError:
+        raise
+    except (ValueError, RuntimeError):
+        reject("unsafe_workspace", "项目目录已变化，请检查目录和符号链接。")
     except (OSError, subprocess.SubprocessError):
         reject("workspace_unavailable", "目录不存在或 WSL 路径转换失败，请检查挂载和发行版。")
-    if str(root) != path or Path(config["output"]).is_relative_to(root):
-        reject("unsafe_workspace", "请使用实际注册目录，并将插件放在工作区外。")
-    tag = hashlib.sha256(session.encode()).hexdigest()
+    if (str(root) != path or plugin.is_relative_to(root) or root.is_relative_to(plugin)
+            or root.is_relative_to(book.home) or book.home.is_relative_to(root)):
+        reject("unsafe_workspace", "请使用实际注册目录，项目目录应与插件和账本目录相互独立。")
     return dict(config, project=project, root=path, session=tag)
 
 
@@ -88,10 +101,45 @@ def review_ticket(book, c, cfg, key):
     return key
 
 
+def preflight(root, question, materials):
+    """Probe declared inputs without enumerating directories or reading content."""
+    if not isinstance(materials, list) or len(materials) > 24:
+        reject("unsafe_material", "materials 需为至多 24 个项目内相对路径组成的数组。")
+    # Older tools can only send a question. Recognize direct root ISSUE.md requests
+    # narrowly, without imposing a file requirement on ordinary descriptions.
+    if not materials:
+        match = re.search(r'(?:^|调查|分析|读取|查看|investigate\s+|read\s+)\s*[`"“]?'
+                          r'(issue\.md)(?![a-z0-9_./\\-])', question, re.I)
+        if match:
+            materials = [match[1]]
+    for name in materials:
+        if (not isinstance(name, str) or not name.strip() or len(name) >= 400 or not name.isprintable()
+                or ":" in name or "\\" in name or not Path(name).parts or Path(name).is_absolute()
+                or any(part.startswith(".") for part in Path(name).parts)):
+            reject("unsafe_material", "材料须使用项目内非隐藏相对路径，用 / 分隔目录。")
+        try:
+            path = Path(root)
+            for part in Path(name).parts:
+                path = path / part
+                mode = path.lstat().st_mode
+                if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                    reject("unsafe_material", f"材料 {name} 含符号链接或特殊文件，请在项目内提供原件。")
+            if ((name.endswith("/") and not stat.S_ISDIR(mode))
+                    or (path.name.lower() == "issue.md" and not stat.S_ISREG(mode))):
+                reject("unsafe_material", f"材料 {name} 的文件与目录类型不符，请核对后再继续。")
+            access = os.R_OK | (os.X_OK if stat.S_ISDIR(mode) else 0)
+            if not os.access(path, access, follow_symlinks=False):
+                raise PermissionError
+        except (FileNotFoundError, NotADirectoryError):
+            reject("missing_material", f"当前项目缺少 {name}。请核对路径和大小写，补齐后在本对话重新发起。")
+        except OSError:
+            reject("unreadable_material", f"材料 {name} 无法读取。请本人检查挂载和可读性后再继续。")
+
+
 def investigation(book, cfg, op, args):
     project = cfg["project"]
     if op == "start":
-        require(set(args) <= {"issue", "question"}, "仅接收工单和问题")
+        require(set(args) <= {"issue", "question", "materials"}, "仅接收工单、问题和材料路径")
         question = args.get("question", "")
         require(isinstance(question, str), "问题需要文本")
         issue = args.get("issue")
@@ -99,7 +147,8 @@ def investigation(book, cfg, op, args):
             with book.tx() as c:
                 issue = linked(book, c, cfg)["issue"]
         state = flow.start(book, project, valid(issue), question,
-                           bind=lambda c, key: binding(c, cfg, key))
+                           bind=lambda c, key: binding(c, cfg, key),
+                           preflight=lambda: preflight(cfg["root"], question, args.get("materials", [])))
     else:
         with book.tx() as c:
             issue = linked(book, c, cfg)["issue"]

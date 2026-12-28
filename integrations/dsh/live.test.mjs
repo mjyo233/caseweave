@@ -93,7 +93,7 @@ test('one plugin routes the native investigation tools by trusted session and cu
     async read() { return { phase: 'observe' } },
     close() {},
   }))
-  assert.equal(tools.size, 4)
+  assert.equal(tools.size, 5)
   const run = async (name, args, cwd = process.cwd(), id = 'alpha') => JSON.parse(
     await tools.get('caseweave_' + name).execute(args, {
       agent: { session: { id, cwd } }, signal: new AbortController().signal,

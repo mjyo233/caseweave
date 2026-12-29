@@ -50,6 +50,8 @@ def inspect(config, request=None, project=None):
             clients = {e: bool(path and shutil.which(e, path=path)) for e in ("codex","claude")}
             data.update(budget=book.budget(c), ledger="readable", clients=clients)
             if host:
+                data.update(auto_register=config.get("auto_register") is True,
+                            soft_budget=config.get("soft_budget") is True)
                 cfg = routing.context(book, config, request)
                 project = cfg["project"]
             if project:

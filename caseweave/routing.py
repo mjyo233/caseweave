@@ -33,6 +33,62 @@ def linux_path(workspace, windows):
     return path
 
 
+def _enabled(c, project):
+    if c.execute("SELECT 1 FROM sqlite_master WHERE name='auto_workspaces'").fetchone():
+        if c.execute("SELECT 1 FROM auto_workspaces WHERE project=? AND enabled=0", (project,)).fetchone():
+            reject("workspace_disabled", "本人已停用该项目的多项目入口。")
+
+
+def manage_workspace(book, project, enabled):
+    """Operator-only. Preserve the unique root, original tickets and their audit trail."""
+    with book.tx() as c:
+        require(c.execute("SELECT 1 FROM sqlite_master WHERE name='auto_workspaces'").fetchone(),
+                "没有自动注册的项目")
+        row = c.execute("SELECT first_id FROM auto_workspaces WHERE project=?", (valid(project),)).fetchone()
+        require(row, "仅支持自动注册的项目")
+        c.execute("UPDATE auto_workspaces SET enabled=? WHERE project=?", (int(enabled), project))
+        book.event(c, row[0], "本机用户", "启用多项目入口" if enabled else "停用多项目入口", project)
+
+
+def _register(book, c, cfg):
+    """Serialized with preflight and first binding, so errors leave no orphan projects."""
+    root = Path(cfg["root"])
+    try:
+        if (not root.is_absolute() or str(root.resolve(strict=True)) != cfg["root"]
+                or not root.is_dir() or root.parent == root or root == Path.home()
+                or (cfg["windows"] and not re.fullmatch(r"[A-Za-z]:\\.+", cfg["host_root"]))):
+            reject("unsafe_workspace", "请选择本地实际工程目录，禁止根目录、主目录、符号链接和非规范路径。")
+        assets.separate(root, book.home)
+        assets.separate(root, Path(cfg["output"]).resolve())
+        projects = dict(c.execute("SELECT name,root FROM projects"))
+        for name, path in projects.items():
+            if path == str(root):
+                _enabled(c, name)
+                return name
+            if root.is_relative_to(path) or Path(path).is_relative_to(root):
+                reject("unsafe_workspace", "不能自动登记已注册项目的父目录或子目录。请打开准确项目根目录。")
+        if c.execute("SELECT 1 FROM sqlite_master WHERE name='asset_roots'").fetchone():
+            for row in c.execute("SELECT root FROM asset_roots"):
+                assets.separate(root, Path(row[0]))
+        # Stable ASCII fallback for non-portable names. Never reuse a different root.
+        suffix = hashlib.sha256(str(root).encode()).hexdigest()[:10]
+        name = root.name
+        if name in projects or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", name):
+            stem = re.sub(r"[^A-Za-z0-9_.-]", "-", name).strip("._-")[:40] or "project"
+            name = f"{stem}-{suffix}"
+            n = 1
+            while name in projects:
+                n += 1
+                name = f"{stem}-{suffix}-{n}"
+        book.register_in(c, name, str(root), exact=True)
+        cfg["registered_now"] = True
+        return name
+    except RouteError:
+        raise
+    except (OSError, ValueError, RuntimeError):
+        reject("unsafe_workspace", "无法登记该目录。请检查实际路径，工作区不得与账本、插件或外部材料目录重叠。")
+
+
 def context(book, config, request):
     require(isinstance(request, dict) and set(request) == {"session", "workspace", "op", "args"},
             "需要原生 Host 上下文")
@@ -46,14 +102,21 @@ def context(book, config, request):
         with book.tx() as c:
             row = c.execute("SELECT name FROM projects WHERE root=?", (path,)).fetchone()
             # Reject a stale chat before inspecting files or issue names in the new project.
-            if row and c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dsh_context'").fetchone():
+            if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dsh_context'").fetchone():
                 bound = c.execute("SELECT project FROM dsh_context WHERE session_hash=?", (tag,)).fetchone()
-                if bound and bound[0] != row[0]:
+                if bound and (not row or bound[0] != row[0]):
                     reject("session_mismatch", "对话已绑定另一项目。请回到原项目或新建对话。")
+            if row:
+                _enabled(c, row[0])
             if row and c.execute("SELECT 1 FROM sqlite_master WHERE name='asset_roots'").fetchone():
                 for asset in c.execute("SELECT root FROM asset_roots WHERE project=? AND enabled=1", (row[0],)):
                     assets.separate(Path(asset[0]), plugin)
         if not row:
+            if config.get("multi") and config.get("auto_register") is True:
+                if (request["op"] == "start" and args.get("issue")
+                        and isinstance(args.get("question"), str) and args["question"].strip()):
+                    return dict(config, project=None, root=path, host_root=workspace, session=tag)
+                reject("unregistered_workspace", "尚未注册，状态查询和恢复不会建项目。本人明确发起新调查时可自动登记本地工程。")
             reject("unregistered_workspace", "请打开已注册项目的根目录。新项目请本人用 caseweave add 注册到此账本，随后新开对话。")
         project = row[0]
         root = book.root(project)
@@ -73,6 +136,7 @@ def binding(c, cfg, key=None):
     """Bind at first successful start or explicit review. Never silently rebind a chat."""
     c.execute("""CREATE TABLE IF NOT EXISTS dsh_context(
         session_hash TEXT PRIMARY KEY, project TEXT NOT NULL, investigation TEXT NOT NULL)""")
+    _enabled(c, cfg["project"])
     row = c.execute("SELECT project,investigation FROM dsh_context WHERE session_hash=?",
                     (cfg["session"],)).fetchone()
     if row and (row[0] != cfg["project"] or (key and row[1] != key)):
@@ -158,6 +222,8 @@ def preflight(root, question, materials, *, c=None, project=None, resume=False, 
 
 
 def investigation(book, cfg, op, args):
+    # Never keep a tentative project binding in the caller after rollback.
+    cfg = cfg.copy()
     project = cfg["project"]
     if op == "start":
         require(set(args) <= {"issue", "question", "materials"}, "仅接收工单、问题和材料路径")
@@ -167,8 +233,22 @@ def investigation(book, cfg, op, args):
         if issue is None:
             with book.tx() as c:
                 issue = linked(book, c, cfg)["issue"]
-        state = flow.start(book, project, valid(issue), question,
-                           bind=lambda c, key: binding(c, cfg, key),
+        def register(c):
+            nonlocal project
+            project = cfg["project"] = _register(book, c, cfg)
+            return project
+
+        def bind(c, key):
+            binding(c, cfg, key)
+            if cfg.get("registered_now"):
+                c.execute("""CREATE TABLE IF NOT EXISTS auto_workspaces(
+                    project TEXT PRIMARY KEY, first_id TEXT NOT NULL, enabled INTEGER NOT NULL)""")
+                c.execute("INSERT INTO auto_workspaces VALUES (?,?,1)", (project, key))
+                book.event(c, key, "DSH Web", "自动注册项目", flow.dump(dict(
+                    session_hash=cfg["session"], root=cfg["root"], project=project)))
+
+        state = flow.start(book, project, valid(issue), question, bind=bind,
+                           resolve_project=register if project is None else None,
                            preflight=lambda c, resume, known: preflight(
                                cfg["root"], question, args.get("materials", []),
                                c=c, project=project, resume=resume, known=known))
@@ -230,6 +310,8 @@ def investigation(book, cfg, op, args):
         state["next"] = ("交付报告、限制和票号。新完成调查且用户没有要求仅本地时，或用户明确要求复审时，"
                          "仅调用一次 caseweave_review，无需参数。等待用户选择，禁止代选、轮询或自动重试。"
                          "对照复审意见与原结论，说明证据缺口。")
+    if cfg.get("registered_now") and op == "start":
+        state["next"] = f"当前本地工作区已自动注册为 {project}。" + state["next"]
     if state.get("material_notice"):
         state["next"] += " " + state["material_notice"]
     return state

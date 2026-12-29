@@ -161,3 +161,35 @@ test('delivery can request a single local fact or pivot without selecting a tick
   }
   assert.equal(writes.length, 2)
 })
+
+test('only the explicit over-budget option can cross a soft limit', () => {
+  for (const remaining of [0, 125, -100]) {
+    const card = question({ offers: {}, overrides: {
+      codex: { model: 'test', cents: 300, overrun_cents: 300 - remaining },
+      claude: { cents: 300, overrun_cents: 300 - remaining },
+    }, soft_budget: true, remaining, limit_cents: 500, paid_cents: 200, held_cents: 300 - remaining,
+    questions: [], digest: 'abc', nonce: 'nonce' })
+    const { options, question: text, id } = card.data
+    const decide = label => card.decision({ answers: [{ id, selected: [label] }] })
+    assert.equal(decide(options[0].label), 'end')
+    assert.match(text, /已对账 \$2.00 · 已预留未结算/)
+    assert.match(text, /未查询供应商账户余额/)
+    assert.doesNotMatch(text, /已停用|余额不足/)
+    assert.equal(decide('codex'), 'skip')
+    for (const [i, engine] of ['codex', 'claude'].entries()) {
+      const label = options[i+2].label
+      assert.match(label, /^超预算，仍批准一次/)
+      assert.ok(label.includes('预计累计超出 $' + ((300 - remaining) / 100).toFixed(2)))
+      assert.equal(decide(label), 'over:' + engine)
+    }
+  }
+})
+
+test('mixed budget offers keep regular consent and override distinct', () => {
+  const { data, decision } = question({ offers: { codex: { cents: 100 } },
+    overrides: { claude: { cents: 300, overrun_cents: 200 } }, soft_budget: true,
+    nonce: 'n', digest: 'abc', questions: [], limit_cents: 100, remaining: 100 })
+  const choose = i => decision({ answers: [{ id: data.id, selected: [data.options[i].label] }] })
+  assert.equal(choose(2), 'codex')
+  assert.equal(choose(3), 'over:claude')
+})

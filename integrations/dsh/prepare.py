@@ -85,7 +85,7 @@ def prepare(args):
         project, pin = replay(book, workspace, matches[0])
         print("独立测试票", pin, "简报", home / "D2.prompt.txt")
     else:
-        require((home / "cases.sqlite3").is_file(), "请先注册项目")
+        require(args.all_projects or (home / "cases.sqlite3").is_file(), "请先注册项目")
         book = Book(home)
         with book.tx() as c:
             assets.outside_assets(c, out)
@@ -106,6 +106,8 @@ def prepare(args):
     paths = [p for p in os.get_exec_path() if os.path.isabs(p) and (not workspace or not Path(p).resolve().is_relative_to(workspace))]
     config = dict(project=project, root=str(workspace) if workspace else None, home=str(home), pin=pin,
                   multi=args.all_projects, recovery=True, version=VERSION, compact=True, windows=args.windows, output=str(out),
+                  auto_register=args.all_projects and not args.registered_only,
+                  soft_budget=not args.hard_budget and not pin,
                   path=os.pathsep.join(paths), limit=book.limit, reserve=args.usd,
                   models={"codex": args.codex_model, "claude": args.claude_model})
     profile = home / ("host-" + secrets.token_hex(8) + ".json")
@@ -124,6 +126,7 @@ def prepare(args):
     patch = out / "live.patch.yml"
     patch.write_text("- insert:\n    - id: caseweave-live\n      name: ./start.mjs\n", encoding="utf8")
     print("Caseweave", VERSION, "· 仅加载本补丁，请停用旧 Caseweave MCP 和模拟插件。")
+    print("新调查自动注册", config["auto_register"], "允许本人单次超预算批准", config["soft_budget"])
     print("DSH 工作区", settings.get("workspace", "按当前会话动态匹配此账本的项目根目录"))
     print('dsh web --patch "' + (windows_path(patch) if args.windows else str(patch)) + '"')
     print("账本", home, "月限额（美分）", book.limit, "PATH 检测",
@@ -138,7 +141,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--project")
-    group.add_argument("--all-projects", action="store_true", help="按当前 DSH 工作区路由到同一账本的已注册项目")
+    group.add_argument("--all-projects", action="store_true", help="按当前本地工作区路由，新调查默认自动注册")
+    parser.add_argument("--registered-only", action="store_true", help="多项目模式只允许已注册根目录")
+    parser.add_argument("--hard-budget", action="store_true", help="禁止在 DSH 卡片上超月预留额度批准")
     group.add_argument("--resume-test", action="store_true", help="为已有的独立测试账本重新生成补丁，保留原票")
     group.add_argument("--replay", help="已有 D2 的完整调查 ID，创建全新测试环境")
     parser.add_argument("--source", type=Path, nargs="+", help="原账本目录，可传多个候选")

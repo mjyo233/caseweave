@@ -106,13 +106,17 @@ class Book(handoff.Investigation):
             c.close()
 
     def register(self,project,root):
+        with self.tx() as c:
+            self.register_in(c, project, root)
+
+    def register_in(self, c, project, root, *, exact=False):
+        from . import assets
         p=Path(root).expanduser().resolve(strict=True)
         require(p.is_dir() and p.parent!=p,"请指定项目目录")
+        require(not exact or str(p)==root, "工作区必须是实际绝对路径")
         require(not self.home.is_relative_to(p),"私有账本应在项目以外")
-        with self.tx() as c:
-            from . import assets
-            assets.outside_assets(c, p)
-            c.execute("INSERT INTO projects VALUES (?,?)",(valid(project),str(p)))
+        assets.outside_assets(c, p)
+        c.execute("INSERT INTO projects VALUES (?,?)",(valid(project),str(p)))
 
     def root(self,project):
         with self.tx() as c:
@@ -206,7 +210,7 @@ class Book(handoff.Investigation):
                   (month,month)).fetchone()
         return dict(month=month,paid=paid,held=held,remaining=self.limit-paid-held,limit=self.limit)
 
-    def decide(self,key,action,amount=0,note="",scope="brief",model="",*,guard=None,retry=None,settle_number=None):
+    def decide(self,key,action,amount=0,note="",scope="brief",model="",*,guard=None,retry=None,settle_number=None,override_budget=None):
         require(type(amount) is int and 0<=amount<=100000000 and isinstance(note,str) and len(note)<=2000,"金额或备注无效")
         with self.tx() as c:
             r=self.get(c,key)
@@ -224,13 +228,26 @@ class Book(handoff.Investigation):
                 if handoff.metadata(c,key).get("kind") in ("blind", "d2"):
                     require(scope=="brief","独立判断只允许全新简报会话")
                 budget=self.budget(c)
-                require(0<amount<=budget["remaining"],"请检查本月剩余预留空间")
+                if override_budget is None:
+                    require(0<amount<=budget["remaining"],"请检查本月剩余预留空间")
+                else:
+                    require(d2 and guard is not None and not r["parent"] and amount > 0
+                            and amount > budget["remaining"] and budget == override_budget,
+                            "超预算审批已失效，请重新核对本月预留与超出金额")
                 if r["parent"]:
                     prev=self.get(c,r["parent"])
                     require(prev["engine"]==action and scope==prev["scope"]=="workspace","只能按原 CLI 续接工作区会话")
                 number = None
                 if d2:
                     number = attempts.approve(c,r,action,model,budget["month"],amount,now(),retry)
+                    if override_budget is not None:
+                        overrun = amount - budget["remaining"]
+                        reason = "本人在 DSH 明确选择超预算，仍批准一次"
+                        c.execute("INSERT INTO review_overrides VALUES (?,?,?,?,?,?)",
+                                  (key, number, budget["limit"], budget["remaining"], overrun, reason))
+                        self.event(c, key, "本机用户", "超预算批准 · " + action, json.dumps(dict(
+                            attempt=number, reason=reason, budget=budget, reserve_cents=amount,
+                            overrun_cents=overrun), ensure_ascii=False))
                     note = f"D2 #{number} · " + note
                 c.execute("UPDATE requests SET status='running', engine=?,month=?,reserve=?,scope=?,model=?,actual=NULL,usage='',reply='' WHERE id=?",(action,budget["month"],amount,scope,model,key))
                 self.event(c,key,"本机用户","批准 · "+action,f"{model or '默认模型'} · {scope} · 预留 USD {amount/100:.2f}  "+note)

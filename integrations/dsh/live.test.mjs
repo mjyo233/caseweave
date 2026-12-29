@@ -127,3 +127,24 @@ test('pinned replay explains which folder to open without touching the bridge', 
   assert.ok(result.action.includes(process.cwd()))
   assert.equal(s.writes.length, 0)
 })
+
+test('multi-project start rejects remote and linked workspaces before dispatch', async t => {
+  const fs = await import('node:fs')
+  const base = fs.mkdtempSync(process.cwd() + '/.test-host-')
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
+  const alias = base + '/alias'
+  fs.symlinkSync(process.cwd(), alias, 'dir')
+  let start
+  const session = { id: 'chat' }
+  let remote = false
+  let path = alias
+  register({ workingDirectory: { get: () => path, host: () => remote },
+    tools: { register: tool => { if (tool.name === 'caseweave_start_investigation') start = tool } },
+  }, { multi: true }, assert.fail)
+  const run = async () => JSON.parse(await start.execute({ issue: 'A', question: 'check' },
+    { agent: { session }, signal: new AbortController().signal }))
+  assert.equal((await run()).status, 'wrong_workspace')
+  remote = true
+  path = process.cwd()
+  assert.equal((await run()).status, 'wrong_workspace')
+})

@@ -8,8 +8,8 @@
 
 ```bash
 cd ~/dev/caseweave &&
-git switch main &&
-git pull --ff-only origin main &&
+git switch feat/evidence-reconciliation &&
+git pull --ff-only origin feat/evidence-reconciliation &&
 python3 -m venv .cw-venv &&
 .cw-venv/bin/python -m pip install . &&
 .cw-venv/bin/python -I -c 'from caseweave import flow; from importlib.metadata import version; print(version("caseweave"))'
@@ -21,39 +21,46 @@ python3 -m venv .cw-venv &&
 
 ## 多项目日常使用
 
-适合在一个 DSH Web 中来回切换多个本地工程。完成第 1 节后，按下面的方式注册并一次性加载原生补丁。第 2、3 节的逐项目 MCP 配置用于旧模式，在新模式下请停用旧 Caseweave MCP 和模拟插件，避免模型选到固定项目的工具。原生工具直接复用 Python 调查、证据校验和 D2 账本逻辑，不接管其他 MCP 服务。
+适合在一个 DSH Web 中来回切换多个本地工程。完成第 1 节后，一次性加载原生补丁。第 2、3 节的逐项目 MCP 配置用于旧模式，在新模式下请停用旧 Caseweave MCP 和模拟插件，避免模型选到固定项目的工具。原生工具直接复用 Python 调查、证据校验和 D2 账本逻辑，不接管其他 MCP 服务。
 
 ### Linux
 
-在可信的仓库副本中执行，保留仓库和输出目录。将示例路径换为授权工程根目录。已注册项目跳过 add。自定义账本时 add 和 prepare 都指定同一 `--home`。同一账本的项目共享每月预留和已登记支出，默认 300 美元。不同账本互不合并。
+在可信的仓库副本中执行，保留仓库和输出目录。新多项目补丁允许从空账本开始。自定义账本时 prepare 和管理命令都指定同一 `--home`。同一账本的项目共享每月预留和已登记支出，默认 300 美元。不同账本互不合并。
 
 ```bash
 cd ~/dev/caseweave &&
-.cw-venv/bin/caseweave add graphics /work/graphics &&
-.cw-venv/bin/caseweave add desktop /work/desktop &&
 dst="$(mktemp -d "$HOME/cw-host-XXXXXXXX")" &&
 .cw-venv/bin/python -I integrations/dsh/prepare.py --all-projects \
   --output "$dst/host" --codex-model gpt-6-astra --usd 3 &&
 dsh web --patch "$dst/host/live.patch.yml"
 ```
 
-首次启用或升级时先关闭旧 DSH 服务。日后沿用打印的启动命令。新增工程只需在同一账本 `caseweave add` 一次，随后在 DSH 打开该工程并新建对话，无需重新生成补丁或重启服务。旧版生成的补丁含插件副本，单独更新仓库不会升级已经加载的插件。
+首次启用或升级时先关闭旧 DSH 服务。日后沿用打印的启动命令。以后在 DSH 打开另一授权工程并新建对话，无需手动 add、重建补丁或重启。旧版生成的补丁含插件副本，单独更新仓库不会升级已经加载的插件。
 
 ### Windows DSH 与 WSL
 
-使用 WSL 内的 Python 和 CLI，先在 WSL 注册 Windows 工作区实际对应的路径，如 `/mnt/d/work/graphics`。准备命令将 `dst` 设为 Windows 用户目录下的独立目录（例如 `mktemp -d /mnt/c/Users/你的用户名/cw-host-XXXXXXXX`），并加 `--windows`。在 Windows 运行打印的 `dsh web --patch`。只接受当前发行版能往返转换的实际路径，尽量使用盘符路径。此操作无需把 Windows PATH 注入 Linux。
+使用 WSL 内的 Python 和 CLI，确认 Windows 工作区能映射到实际路径，如 `/mnt/d/work/graphics`。准备命令将 `dst` 设为 Windows 用户目录下的独立目录（例如 `mktemp -d /mnt/c/Users/你的用户名/cw-host-XXXXXXXX`），并加 `--windows`。在 Windows 运行打印的 `dsh web --patch`。只接受当前发行版能往返转换的实际路径，尽量使用盘符路径。此操作无需把 Windows PATH 注入 Linux。
 
 ### 在聊天里使用
 
-- 打开已注册的根目录，新建对话说「用 Caseweave 调查 ISSUE.md」。原生工具依次为 `caseweave_start_investigation`、`caseweave_advance_investigation`，可用 `caseweave_recover_draft` 恢复草稿。调查完成后用 `caseweave_review` 请求人工选择。高级客户端只接收冻结 D2 简报，审批与费用边界见第 5 节。
+- 打开授权工程的本地实际根目录，新建对话说「用 Caseweave 调查 ISSUE.md」。原生工具依次为 `caseweave_start_investigation`、`caseweave_advance_investigation`，可用 `caseweave_recover_draft` 恢复草稿。调查完成后用 `caseweave_review` 请求人工选择。高级客户端只接收冻结 D2 简报，审批与费用边界见第 5 节。
 - v0.4 新工单在复审成功后会引导 DS 以无参数的 caseweave_start_investigation 恢复，再用 caseweave_advance_investigation 完成本地修订。沿用本对话绑定，无需第二次审批。详见 [分级与修订](V04.md)。
 - 同一对话恢复时说「继续 Caseweave 调查」或「复审这次调查」。首次成功启动或显式打开本项目 D2 时，账本将 DSH 会话 ID 的摘要绑定到项目与调查。无参数复审使用该调查的票，已完成只读回传，绝不按最近一张票猜测。若只想本地调查，明确说明「仅本地」。
 - 一个对话对应一个工单。切项目或换工单时打开对应根目录并新建对话。新对话可说「用 Caseweave 恢复工单 ABC-123」或指定完整 D2 票号。同一项目内工单号必须能唯一识别目标。绑定防止误路由，不能替代本机账号权限隔离。
 - 原生多项目模式提供上述四个工具以及只读的 `caseweave_status`、`caseweave_delivery`。其他 MCP 接口如分支合并、手动验证仍按第 2、3 节单项目方式接入。原生模式不支持 SSH 远程工作区，不能在工作区之间搬运聊天记录。
 
+### 首次自动注册与停用
+
+新生成的多项目补丁在 `caseweave_start_investigation` 同时收到新工单号和非空问题时，按 Host 当前本地路径注册，材料预检和会话绑定失败会回滚。工具说明要求 DS 仅在用户明确请求调查时发起。桥接不读取聊天原文，无法独立验证自然语言意图。状态查询、取交付、复审、仅凭工单号恢复都不会建项目。需要预先限定工程时，生成补丁加 `--registered-only`，用 `caseweave add` 指定项目。
+
+优先沿用同一路径已有项目名。新项目采用目录名，同名或不合规时使用带后缀的合法名称，以回执中的 `project` 为准。首次调查的本地审计事件包含项目名、根路径和会话摘要，导出时注意脱敏。拒绝远程工作区、非规范路径、符号链接、已注册工程的父子目录及与账本、补丁或外部材料重叠的目录。外部别名仍须手动授权。
+
+本人可在可信终端运行 `caseweave workspace disable 项目名`，用 `caseweave workspace enable 项目名` 恢复。仅停用该自动登记项目的多项目入口，保留根路径占位、工单和费用记录。不会终止已启动进程，也不更改 DSH 文件权限、其他入口或资产授权。
+
 | 返回状态 | 本人操作 |
 |---|---|
-| `unregistered_workspace` | 打开已注册根目录，不要选父级或子目录。新工程先在当前账本注册。 |
+| `unregistered_workspace` | 恢复时打开原项目。新工程可明确发起调查，旧补丁或仅限已注册模式须先 add。 |
+| `workspace_disabled` | 本人核实项目后按需恢复多项目入口。 |
 | `session_mismatch` | 回到原会话，或在目标工程新建对话。 |
 | `unbound_session` / `ticket_mismatch` | 按当前项目工单号恢复，或检查完整 D2 票号。 |
 | `not_ready` | 当前工单尚无 D2，检查综合或本地未决报告。 |
@@ -121,7 +128,7 @@ report 使用本地 DSH 会话导出 ZIP、同一调查的分阶段 JSON 和已�
 
 1. 例如 Claude Code 提示额度不足。卡片会显示上次调用、可能原因、原预留、本月可用金额和同一份简报的指纹。核对原进程已停止、费用风险和新客户端的数据授权后，选择「切换并批准一次 Codex」。这会立即按卡片指定的模型和金额新启动一次 CLI。原调查、证据、计算和问题全部复用，不发送上次客户端的错误信息。
 2. 想等额度恢复，选「稍后继续 · 保留本票」。之后在原对话说「继续复审」，重新选择客户端。新对话可说「继续复审 D2」并附完整票号。也可以选择「仅让 DS 继续核查」或「结束并保留报告」。这些选择均不调用高级模型。不会定时重试，DSH 自身的对话仍消耗 DS 额度。
-3. 每次工具调用最多展示两张卡，每张卡最多授权一个 CLI 进程。再次失败就停止。没有有效审批、项目或会话变化、票已运行或已完成时不会重复启动。已完成票只读回传。检测到策略拒绝或权限限制时停止本票派发，先核对授权。错误分类只作提示，未知故障须核对原客户端。未安装或预算不足的选项不展示。
+3. 每次工具调用最多展示两张卡，每张卡最多授权一个 CLI 进程。再次失败就停止。没有有效审批、项目或会话变化、票已运行或已完成时不会重复启动。已完成票只读回传。检测到策略拒绝或权限限制时停止本票派发，先核对授权。错误分类只作提示，未知故障须核对原客户端。没有客户端时不提供批准选项，额度不足时按本补丁的预算策略处理。
 4. 在审计页打开原 D2 查看「D2 调用记录」或导出 JSON 的 attempts。每次记录编号、模型配置、简报 SHA256、批准与运行时间、结果或错误类别、可取得的用量和费用。CLI 原始报错不写入审计。上次预留 3 美元、切换再批准 3 美元，两次未结算合计占用 6 美元。按各自批准月份计入共享账本，逐次选编号登记真实费用。只有确认未收费才填 0。没有账单时保留预留，用量未知不能视作免费。
 5. 已显示 failed 的票直接在聊天恢复。若客户端异常退出后票仍为 running，先核实进程已停止和账单，再由本人执行 `caseweave recover TICKET --attempt N --confirmed-stopped`，用实际票号和调用编号替换占位符。此命令只标记中断，保留预留，不发起调用。旧版单次调用编号为 1。旧失败票首次重新批准时须能核对原审批与失败事件，历史未记的启动时间仍为未知。
 
@@ -209,10 +216,12 @@ Windows DSH 连接 WSL 时，在 WSL 中将 `mktemp -d` 换成 `mktemp -d /mnt/c
 2. 说「用 Caseweave 调查 ISSUE.md」。新调查综合成功后，MCP 的 next 引导 DS 交付本地结论并调用一次 `caseweave_review`。如果只要调查，首句加「仅本地，不复审」。若 DS 没有调起卡片，可说「调用 caseweave_review 复审这张票」并附完整票号。单项目未指定时仅匹配本项目唯一待审或失败 D2。已完成的票指定原票号只读返回结果。
 3. 卡片展示项目、工单、票号、摘要指纹、材料规模、问题和待验命题预览、可用客户端、模型和预留。问题文字来自项目，不能充当授权。敏感项目先在审计页检查简报全文。选择「结束并保留报告」或「仅让 DS 继续核查」均保留待审票。后者让 DS 在当前对话继续查缺口，原报告和简报冻结不变。跳过、自填、超时或切换项目都不会批准。
 4. 选择「批准一次 Codex」或「批准一次 Claude Code」并提交，才会启动相应 CLI。只发送冻结简报，沿用全新临时目录。工具把答复、逐题判断、补证建议和用量摘要返回当前 DS 对话，用于比较分歧和给出最小验证。结构异常时保留原文，聊天只返答复前 8000 字符并标记截断。完整答复和事件在本地账本。日常项目的新票会引导 DS 用原 issue 恢复并在同一工单提交修订，不再弹卡。检查 needs_revision=true 后有一次成功的 advance_investigation，以及审计页的「综合修订」。若聊天中断，发送「继续 Caseweave 工单 SAMPLE-01，完成复审后的综合修订」，替换为实际编号。DS 是否调用工具及如何归纳由 DSH 和模型决定。
-5. 模型可用 `--codex-model` 和 `--claude-model` 固定，`--usd` 设置一次预留。未指定按同项目相应客户端最近成功设置，首次为 CLI 默认模型、3 美元。未安装或余额不足的选项不展示。准备时记录 CASEWEAVE_CENTS 月限额和可执行搜索路径，变更后重新生成。批准时在同一写事务重新核对材料、状态和余额，重复提交最多启动一次。单个客户端可能发起多个请求，预留无法保证实际费用上限。
+5. 模型可用 `--codex-model` 和 `--claude-model` 固定，`--usd` 设置一次预留。未指定按同项目相应客户端最近成功设置，首次为 CLI 默认模型、3 美元。找不到对应 CLI 时不提供该客户端选项。准备时记录 CASEWEAVE_CENTS 月限额和可执行搜索路径，变更后重新生成。批准时在同一写事务重新核对材料、状态和余额，重复提交最多启动一次。单个客户端可能发起多个请求，预留无法保证实际费用上限。
 6. 选择时限 180 秒，CLI 时限 900 秒。批准后断开页面可能继续计费。勿重跑或新建替代票，重连后按原票号查状态。只有仍显示 running 且已核实中断的票才使用 recover。没有自动重试、自动切换供应商或后台向新会话推送。
 
-0.4.4 体验分支的审批卡展示 Caseweave 本地月限额和本月可预留金额，未查询供应商账户。准备补丁时设定 `CASEWEAVE_CENTS=0` 会停用该配置的高级复审。正限额下可预留金额不足与找不到 CLI 会分别提示。需要变更限额或更新卡片时，请在新输出目录重新生成补丁，用新补丁重启 DSH Web。不要同时加载新旧补丁。
+**新版普通 DSH 补丁的月预留额度默认为软限制。** 卡片展示本地月限额、已对账、未结算预留、剩余、本次预留和预计累计超出金额，不查询供应商账户。若本月已超 1 美元，本次预留 3 美元，卡片显示预计累计超出 4 美元。只有本人明确选择对应客户端的「超预算，仍批准一次」并提交，才会发起这一次调用。预算快照变化会使超预算选择失效。恢复或切换客户端需要重新批准。超支金额和选择原因随调用记录保存，月限额不变。状态中的 `budget.remaining` 可以为负。实际费用仍需按账单逐笔登记。
+
+**需要关闭高级复审时**，使用 `CASEWEAVE_CENTS=0` 运行准备命令，同时加 `--hard-budget`。单独把月限额设为 0 仍允许显式超预算批准。硬限制只约束该补丁的本地预留。旧配置和独立回放票沿用硬限制，终端和审计页没有超预算批准入口。更换策略请用新输出目录生成补丁并重启 DSH Web，勿同时加载新旧补丁。升级后可用 `caseweave_status` 核对 `auto_register` 和 `soft_budget`。
 
 **权限边界。** 卡片只从 Host 原生问答取选择，DS 工具参数仅允许票号。Host 与 Python 之间是私有标准输入输出，受信任的本机进程可以直接操作账本和 CLI。不要给模型任意 shell、账本、启动文件、密钥或浏览器控制权限。脚本、补丁和账本放在工作区外。只向授权端点交付允许外发的材料，返回意见还会进入 DSH 聊天历史和 DS 上下文。
 

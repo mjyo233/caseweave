@@ -127,7 +127,7 @@ async function refresh(force=false){
  let p=$('project').value;
  book=await api('list');let b=book.budget;
  $('badge').textContent=book.demo?'离线演示 · 模拟费用':'本机审计';
- $('budget').innerHTML='<div class="line"><small>本月可用预留额度</small><small>'+b.month+'</small></div><b>'+usd(b.remaining)+'</b> <small>/ '+usd(b.limit)+'</small><progress max="'+(b.limit||1)+'" value="'+(b.paid+b.held)+'"></progress><div class="line"><small>已对账 '+usd(b.paid)+'</small><small>待对账 '+usd(b.held)+'</small></div>';
+ $('budget').innerHTML='<div class="line"><small>本月剩余预留额度</small><small>'+b.month+'</small></div><b>'+usd(b.remaining)+'</b> <small>/ '+usd(b.limit)+'</small><progress max="'+(b.limit||1)+'" value="'+(b.paid+b.held)+'"></progress><div class="line"><small>已对账 '+usd(b.paid)+'</small><small>待对账 '+usd(b.held)+'</small></div>';
  $('project').innerHTML='<option value="">全部项目</option>'+options(Object.fromEntries(book.projects.map(v=>[v,v])));
  $('project').value=p;
  if(force||!cur||['running','investigating'].includes(cur.status)||(cur.status!==book.rows.find(x=>x.id===cur.id)?.status))await openItem(cur?.id||visible()[0]?.id,!cur);else list()
@@ -149,12 +149,14 @@ function calls(rows){
  return '<div class="panel"><b>D2 调用记录</b> · 失败也可能计费，核账后逐次登记。'+rows.map(a=>
    '<h3>#'+a.number+' · '+esc(a.engine)+' · '+esc(a.model||'默认模型')+' '+tag(a.status)+' '+esc(a.category)+'</h3>'+
    esc(a.month)+' · 预留 '+usd(a.reserve)+' · '+(a.actual==null?'未结算':'实付 '+usd(a.actual))+
+   (a.override?'<p>单次超预算批准 · 当时月限额 '+usd(a.override.limit_cents)+' · 批准前剩余 '+usd(a.override.remaining_before)+
+    ' · 预计累计超出 '+usd(a.override.overrun_cents)+' · '+esc(a.override.reason)+'</p>':'')+
    '<details><summary>审批、执行与用量</summary>'+block('批准 '+(a.approved||'未知')+' · 启动 '+(a.started||'未知')+' · 结束 '+(a.finished||'未知')+'\nSHA256 '+a.digest+'\n'+(a.usage||'用量未知'))+'</details>'
  ).join('')+'</div>';
 }
 function render(){
  const r=cur;let d=$('detail');
- if(!r){d.innerHTML='<h1>开始一次调查</h1><p>在 DSH Web 中提交材料，或点「主动咨询」直接提问。未注册项目时先运行 caseweave add 项目名 绝对路径。</p>';return}
+ if(!r){d.innerHTML='<h1>开始一次调查</h1><p>在 DSH Web 中提交材料，或点「主动咨询」直接提问。新版 DSH 多项目补丁可在新调查时自动注册本地工程，也可用 caseweave add 手工登记。</p>';return}
  let pending=r.status==='pending';
  const rows=r.attempts||[];
  const unpaid=rows.filter(a=>a.status!=='running'&&a.actual==null);

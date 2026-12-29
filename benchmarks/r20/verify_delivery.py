@@ -76,10 +76,11 @@ def main():
     cmd = [sys.executable, '-I', '-X', 'utf8', str(REPO/'integrations/dsh/prepare.py')]
     # Persist the zero cap in this Host profile even if the month changes.
     os.environ['CASEWEAVE_CENTS'] = '0'
-    run(cmd+['--home', str(home), '--output', str(host), '--all-projects']
+    run(cmd+['--home', str(home), '--output', str(host), '--all-projects', '--hard-budget', '--registered-only']
         + ([] if args.linux else ['--windows']))
     profile, = home.glob('host-*.json')
-    require(json.loads(profile.read_text(encoding='utf8'))['limit'] == 0, '测试预算应为零')
+    config = json.loads(profile.read_text(encoding='utf8'))
+    require(config['limit'] == 0 and not config['soft_budget'], '测试预算应为硬上限零')
 
     def probe(op, **kwargs):
         msg = dict(session=home.name, workspace=project, op=op, args=kwargs)

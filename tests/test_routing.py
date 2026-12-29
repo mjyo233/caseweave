@@ -122,6 +122,16 @@ print(json.dumps(dict(type="turn.completed",usage={"input_tokens":10})))
             result = self.call(root, session, "review")
             if result["status"] == "preview":
                 self.assertFalse(result["offers"])
+                self.assertEqual(result["overrides"]["codex"]["overrun_cents"], 300)
+                child = self.open(root, session, "review")
+                preview = json.loads(child.stdout.readline())
+                reply = child.communicate(json.dumps(dict(nonce=preview["nonce"], choice="over:codex"))+"\n",
+                                          timeout=10)[0]
+                self.assertEqual(json.loads(reply)["status"], "done")
+                state = self.call(root, session, "status")
+                self.assertEqual(state["budget"]["remaining"], -300)
+                self.assertTrue(state["soft_budget"])
+                self.assertEqual(state["budget"]["limit"], 300)
             else:
                 self.assertEqual(result["answer"], "fake review")
 

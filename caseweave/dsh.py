@@ -135,12 +135,17 @@ def handle(book, config, request, receive, emit, *, after=None):
     if r["status"] != "pending" and not retry:
         return result(book, key, replay=bool(pin), multi=bool(config.get("session")))
     offers, clients, unavailable, required_cents = {}, {}, {}, {}
+    overrides = {}
+    soft = config.get("soft_budget") is True and not pin
     for engine in ENGINES:
         model, reserve = quick.defaults(book, project, engine, config["models"][engine], config["reserve"])
         binary = shutil.which(engine)
         if binary and 0 < reserve <= budget["remaining"]:
             clients[engine] = Path(binary).resolve()
             offers[engine] = dict(model=model, cents=reserve)
+        elif binary and soft and reserve > 0:
+            clients[engine] = Path(binary).resolve()
+            overrides[engine] = dict(model=model, cents=reserve, overrun_cents=reserve-budget["remaining"])
         elif binary:
             unavailable[engine] = "budget"
             required_cents[engine] = reserve
@@ -156,14 +161,19 @@ def handle(book, config, request, receive, emit, *, after=None):
     if last and last["category"] == "legacy" and last["actual"] is None:
         unpaid = last["reserve"]
     emit(dict(status="preview", nonce=nonce, remaining=budget["remaining"], offers=offers,
-              limit_cents=budget["limit"], required_cents=required_cents,
+              limit_cents=budget["limit"], required_cents=required_cents, overrides=overrides,
+              paid_cents=budget["paid"], held_cents=budget["held"], month=budget["month"], soft_budget=soft,
               unsettled_cents=unpaid, unavailable=unavailable, **card))
     choice = receive()
     action = choice.get("choice") if isinstance(choice, dict) else None
     if (time.monotonic() > expires or not isinstance(action, str)
             or choice != {"nonce": nonce, "choice": action}):
         action = "cancel"
-    if action not in offers:
+    # Plain client names can never opt into an overrun, even on recovery.
+    override = action.startswith("over:") and action[5:] in overrides
+    if override:
+        action = action[5:]
+    elif action not in offers:
         status = action if action in ("continue", "end", "timeout", "skip", "later") else "cancel"
         with book.tx() as c:
             book.event(c, key, "DSH Web", "未批准 · " + status, card["digest"])
@@ -187,12 +197,18 @@ def handle(book, config, request, receive, emit, *, after=None):
         if config.get("session"):
             routing.binding(c, config, card["investigation"])
         require(inspect(book, c, row, config) == frozen, "审批材料已变化")
-        binary = shutil.which(action)
+        if config.get("session"):
+            roots = [Path(p[0]) for p in c.execute("SELECT root FROM projects")]
+            search = diagnostics.client_path(os.environ.get("PATH", ""), roots)
+            binary = shutil.which(action, path=search) if search else None
+        else:
+            binary = shutil.which(action)
         require(binary and Path(binary).resolve() == clients[action], "客户端已变化")
 
-    offer = offers[action]
+    offer = (overrides if override else offers)[action]
     number = book.decide(key, action, offer["cents"], scope="brief", model=offer["model"],
-                         note="DSH Web 单次审批 SHA256 " + card["digest"], guard=unchanged, retry=last)
+                         note="DSH Web 单次审批 SHA256 " + card["digest"], guard=unchanged, retry=last,
+                         override_budget=budget if override else None)
     if number == 1:
         agents.execute(book, key)
     else:

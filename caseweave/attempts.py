@@ -9,11 +9,26 @@ def install(c):
         reserve INTEGER NOT NULL, actual INTEGER, status TEXT NOT NULL,
         approved TEXT, started TEXT, finished TEXT, category TEXT, usage TEXT DEFAULT '',
         PRIMARY KEY(ticket,number))""")
+    # Keep the existing attempt schema readable by older clients. Overrides
+    # are immutable snapshots, not extra charges or a second reservation.
+    c.execute("""CREATE TABLE IF NOT EXISTS review_overrides (
+        ticket TEXT NOT NULL, number INTEGER NOT NULL,
+        limit_cents INTEGER NOT NULL, remaining_before INTEGER NOT NULL,
+        overrun_cents INTEGER NOT NULL, reason TEXT NOT NULL,
+        PRIMARY KEY(ticket,number))""")
 
 
 def history(c, ticket):
-    return [dict(row) for row in c.execute(
+    records = [dict(row) for row in c.execute(
         "SELECT * FROM review_attempts WHERE ticket=? ORDER BY number", (ticket,))]
+    if records and c.execute("SELECT 1 FROM sqlite_master WHERE name='review_overrides'").fetchone():
+        overrides = {row["number"]: dict(row) for row in c.execute(
+            "SELECT number,limit_cents,remaining_before,overrun_cents,reason FROM review_overrides WHERE ticket=?",
+            (ticket,))}
+        for row in records:
+            if row["number"] in overrides:
+                row["override"] = overrides[row["number"]]
+    return records
 
 
 def digest(row):

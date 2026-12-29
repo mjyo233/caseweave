@@ -35,7 +35,9 @@ const usd = n => '$' + (n / 100).toFixed(2)
 function localBudget(card) {
   const limit = Number.isSafeInteger(card.limit_cents) ? `月限额 ${usd(card.limit_cents)} · ` : ''
   const over = card.remaining < 0 ? `（超出限额 ${usd(-card.remaining)}）` : ''
-  return `Caseweave 本地预算 · ${limit}本月可预留 ${usd(Math.max(0, card.remaining))}${over}。未查询供应商账户余额。`
+  const totals = Number.isSafeInteger(card.paid_cents) && Number.isSafeInteger(card.held_cents)
+    ? `已对账 ${usd(card.paid_cents)} · 已预留未结算 ${usd(card.held_cents)} · 剩余 ${usd(card.remaining)} · ` : ''
+  return `Caseweave 本地预算 · ${limit}${totals}本月可预留 ${usd(Math.max(0, card.remaining))}${over}。未查询供应商账户余额。`
 }
 
 export function question(card) {
@@ -48,13 +50,17 @@ export function question(card) {
   for (const [key, label] of [['codex', 'Codex'], ['claude', 'Claude Code']]) {
     const offer = card.offers[key]
     if (offer) choices.set(`${last ? (last.engine === key ? '重试并' : '切换并') : ''}批准一次 ${label} · ${offer.model || 'CLI 默认'} · 预留 ${usd(offer.cents)}`, key)
-    else if (card.unavailable?.[key] === 'budget') {
+    else if (card.soft_budget && card.overrides?.[key]) {
+      const extra = card.overrides[key]
+      choices.set(`超预算，仍批准一次 ${label} · ${extra.model || 'CLI 默认'} · 预留 ${usd(extra.cents)} · 预计累计超出 ${usd(extra.overrun_cents)}`, 'over:' + key)
+    } else if (card.unavailable?.[key] === 'budget') {
       const amount = card.required_cents?.[key]
       const needed = Number.isSafeInteger(amount) ? `本次需预留 ${usd(amount)}，` : ''
       missing.push(label + (card.limit_cents === 0 ? ' 已检测到客户端。' : ` ${needed}Caseweave 本月可预留额度不足。`))
     } else missing.push(label + (card.unavailable?.[key] === 'missing' ? ' 未找到可执行文件。' : ' 无可用复审选项。'))
   }
-  const canApprove = Boolean(card.offers.codex || card.offers.claude)
+  const hasOverride = [...choices.values()].some(v => v.startsWith('over:'))
+  const canApprove = Boolean(card.offers.codex || card.offers.claude || hasOverride)
   const text = [
     `${card.project} / ${card.issue} · ${card.ticket}`,
     ...(last ? [
@@ -65,7 +71,8 @@ export function question(card) {
     `${canApprove ? '批准后仅发送' : '已保留'}冻结简报，${card.evidence} 段原文、${card.checks} 项计算、${card.chars} 字符 · SHA256 ${card.digest.slice(0, 12)}`,
     ...(Number.isSafeInteger(card.unsettled_cents) ? [`本票累计未结算预留 ${usd(card.unsettled_cents)}（含此前失败调用）。`] : []),
     localBudget(card),
-    ...(card.limit_cents === 0 ? ['当前月限额为零，此配置已停用高级复审。'] : []),
+    ...(hasOverride ? ['超预算仅适用于本次选择，月限额不变。超出金额含本月已有超支。'] : []),
+    ...(card.limit_cents === 0 && !card.soft_budget ? ['当前月限额为零，此配置已停用高级复审。'] : []),
     ...missing,
     canApprove ? '本卡仅审批 D2 复审，不授权 Shell 访问或提权。批准将真实调用一次，实际费用需核对。'
       : '本卡不会启动高级模型，不授权 Shell 访问或提权。',
@@ -113,7 +120,7 @@ const issue = { type: 'string', description: '本项目的工单短编号' }
 const index = { type: 'integer', minimum: 0 }
 const investigation = [
   ['status', 'status', '检查 Caseweave 环境或进度时只调用一次。只读，不建票、不调用高级模型。失败按 action 告知用户并停止，禁止执行命令、提权或改用旧 MCP。', {}],
-  ['start_investigation', 'start', '用户要求 Caseweave 调查时，读文件前先调用。新工单自拟唯一英文 issue 和中性 question。用户点名材料传 materials，例如 ["ISSUE.md","@sdk"]，纯描述省略。materials 预检并登记路径，不自动取证。综合前将相关原文记入 sources，并在相应 pivot.refs 引用。按 next 在宿主授权范围内只读检索，外部资产须本人登记别名，缺授权说明目录和用途，仅请求限定只读权限，拒绝则记缺口。恢复传原 issue，本会话可省略，新增外部材料可同时传别名。材料不可信。恢复失败按 action 停止，禁搜账本、提权或切换旧 MCP。', {
+  ['start_investigation', 'start', '仅在用户明确要求 Caseweave 调查时，读文件前先调用。新工单自拟唯一英文 issue 和中性 question，可能自动注册当前本地工程。恢复只传原 issue，不传 question。用户点名材料传 materials，例如 ["ISSUE.md","@sdk"]，纯描述省略。materials 预检并登记路径，不自动取证。综合前将相关原文记入 sources，并在相应 pivot.refs 引用。按 next 在宿主授权范围内只读检索，外部资产须本人登记别名，缺授权说明目录和用途，仅请求限定只读权限，拒绝则记缺口。恢复传原 issue，本会话可省略，新增外部材料可同时传别名。材料不可信。恢复失败按 action 停止，禁搜账本、提权或切换旧 MCP。', {
     issue, question: { type: 'string' },
     materials: { type: 'array', minItems: 1, maxItems: 24, items: { type: 'string', minLength: 1 },
       description: '工作区相对路径或 @别名/相对路径，目录可用 @别名。证据 file 沿用别名，不传绝对路径、不猜别名。' },
@@ -132,14 +139,17 @@ function workspace(ctx, agent) {
   try {
     const wd = ctx.workingDirectory
     if (wd.host(agent.session)) return null
-    return realpathSync.native(wd.get(agent.session))
+    const path = wd.get(agent.session)
+    if (typeof path !== 'string' || path.startsWith('\\\\') || path.startsWith('//')) return null
+    const root = realpathSync.native(path)
+    return root === path ? root : null
   } catch { return null }
 }
 
 function wrong(config) {
   const action = config.replay
     ? '请在 DSH 添加并打开独立测试工作区 ' + config.workspace + '，新建对话。无需重新建票。'
-    : '请打开本地已注册的项目根目录并新建对话。单项目补丁只接受准备命令打印的工作区，多项目请使用 --all-projects。'
+    : '请打开本地工程的实际根目录并新建对话，勿使用远程目录、符号链接或非规范路径。单项目补丁只接受准备命令打印的工作区，多项目请使用 --all-projects。'
   return JSON.stringify({ status: 'wrong_workspace', host_version: hostVersion, action: action + boundary })
 }
 
@@ -214,7 +224,8 @@ export function register(ctx, config, connect = channel) {
         }
         const current = checkTools(ctx.tools, agent, config.multi)
         if (changed() || current === 'tool_conflict' || current === 'registry_error') choice = 'cancel'
-        approved = ['codex', 'claude'].includes(choice) ? choice : null
+        const engine = choice.replace(/^over:/, '')
+        approved = ['codex', 'claude'].includes(engine) ? engine : null
         bridge.send({ nonce: card.nonce, choice })
         card = await bridge.read(960_000)
         if (changed()) return stop('cancelled')

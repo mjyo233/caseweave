@@ -25,6 +25,8 @@ def _usage(c, row):
         result.append(dict(number=item.get("number"), engine=item["engine"], model=item["model"],
                            status=item["status"], reserve_cents=item["reserve"], actual_cents=item["actual"],
                            started=item.get("started"), finished=item.get("finished"), usage=usage))
+        if "override" in item:
+            result[-1]["override"] = item["override"]
     return result
 
 

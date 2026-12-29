@@ -302,10 +302,13 @@ def resume(book, c, project, key, question, state):
     return result
 
 
-def start(book, project, issue, question, *, bind=None, preflight=None):
+def start(book, project, issue, question, *, bind=None, preflight=None, resolve_project=None):
     valid(issue)
-    book.root(project)
+    if resolve_project is None:
+        book.root(project)
     with book.tx() as c:
+        if resolve_project is not None:
+            project = resolve_project(c)
         old = load(book, c, project, issue)
         if old:
             require(not question or question.strip() == old[1], "已有不同目标，留空 question 恢复或换新 issue")

@@ -140,6 +140,61 @@ class Recovery(unittest.TestCase):
             self.choose("codex",before=lambda:setattr(self.book,"limit",300))
         self.assertEqual(len(self.calls),1)
 
+    def test_soft_limit_explicit_override_and_settlement(self):
+        self.cfg.update(soft_budget=True)
+        self.book.limit = 125
+        for choice in ("codex", "claude", "later", "end", "continue", "skip", "over:other"):
+            self.choose(choice)
+        self.assertEqual(self.calls, [])
+        first = self.cards[0]
+        self.assertFalse(first["offers"])
+        self.assertEqual(first["overrides"]["claude"]["overrun_cents"], 175)
+        self.assertEqual(self.choose("over:claude", "over:codex")["status"], "done")
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.cards[-1]["remaining"], -175)
+        self.assertEqual(self.cards[-1]["held_cents"], 300)
+        self.assertEqual(self.cards[-1]["overrides"]["codex"]["overrun_cents"], 475)
+        self.assertEqual(self.budget()["remaining"], -475)
+        detail = self.details()
+        self.assertEqual([a["override"]["overrun_cents"] for a in detail["attempts"]], [175,475])
+        self.assertEqual(len([e for e in detail["events"] if "超预算批准" in e["action"]]), 2)
+        self.book.decide(self.key, "settle", 25, settle_number=1)
+        self.assertEqual((self.budget()["paid"], self.budget()["remaining"]), (25,-200))
+        self.assertEqual(self.details()["attempts"][1]["override"]["overrun_cents"], 475)
+        self.assertEqual(self.budget()["limit"], 125)
+
+    def test_override_cannot_bypass_changed_budget_missing_cli_or_hard_limit(self):
+        self.book.limit = 0
+        self.assertEqual(self.choose("over:codex")["status"], "cancel")
+        self.cfg.update(soft_budget=True)
+        with patch("caseweave.dsh.shutil.which", return_value=None):
+            self.assertEqual(self.choose("over:codex")["status"], "cancel")
+            self.assertEqual(self.cards[-1]["overrides"], {})
+        self.assertEqual(self.choose("codex")["status"], "cancel")
+        with self.assertRaisesRegex(ValueError,"超预算审批已失效"):
+            self.choose("over:codex", before=lambda:setattr(self.book,"limit",100))
+        self.assertFalse(self.details()["attempts"])
+        self.assertFalse(self.calls)
+        self.book.limit = 300
+        self.assertEqual(self.choose("over:codex")["status"], "cancel")
+        self.assertFalse(self.calls)
+
+    def test_overrides_are_single_use_under_contention(self):
+        self.book.limit = 0
+        self.cfg.update(soft_budget=True)
+        barrier = Barrier(2,timeout=5)
+        def race(n):
+            try:
+                return self.choose("over:codex", before=barrier.wait)["status"]
+            except ValueError:
+                return "blocked"
+        with ThreadPoolExecutor(2) as pool:
+            self.assertCountEqual(pool.map(race,range(2)), ["done","blocked"])
+        self.assertEqual(len(self.calls),1)
+        self.assertEqual(self.budget()["remaining"],-300)
+        self.assertEqual(len(self.details()["attempts"]),1)
+        self.assertEqual(self.details()["attempts"][0]["override"]["remaining_before"],0)
+
     def test_legacy_failed_ticket_preserves_original_hold_once(self):
         self.choose("claude","later")
         with self.book.tx() as c:

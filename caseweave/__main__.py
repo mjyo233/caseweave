@@ -41,6 +41,9 @@ def main():
         a=sub.add_parser(name)
         a.add_argument("project")
         if name=="add": a.add_argument("root")
+    workspace=sub.add_parser("workspace",help="停用或恢复自动注册项目的 DSH 多项目入口，保留账本")
+    workspace.add_argument("action", choices=("disable", "enable"))
+    workspace.add_argument("project")
     asset=sub.add_parser("asset",help="本人管理本项目可引用的外部只读目录")
     actions=asset.add_subparsers(dest="action",required=True)
     for action in ("grant","revoke","list"):
@@ -99,6 +102,13 @@ def main():
             raise SystemExit(1)
         return
     book=Book(a.home)
+    if a.cmd=="workspace":
+        from .routing import manage_workspace
+        try:
+            manage_workspace(book, a.project, a.action == "enable")
+        except ValueError as exc:
+            ap.error(str(exc))
+        return
     if a.cmd=="asset":
         from .assets import manage
         try:

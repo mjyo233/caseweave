@@ -60,7 +60,13 @@ class Assets(unittest.TestCase):
         self.assertEqual(initial["investigation"], resumed["investigation"])
         self.assertEqual(resumed["revision"], 0)
         commit = dict(data=dict(sources=[self.ref()]))
-        self.assertTrue(self.call("advance", revision=0, **commit)["accepted"])
+        recorded = self.call("advance", revision=0, **commit)
+        self.assertTrue(recorded["accepted"])
+        self.assertEqual(recorded["material_coverage"], [
+            dict(path="ISSUE.md", status="unrecorded"),
+            dict(path="@sdk/", status="recorded"),
+            dict(path="@sdk/defs.txt", status="recorded"),
+        ])
         self.cli("revoke", "a", "sdk")
         self.assertEqual(json.loads(self.cli("list", "a")), {})
         denied = self.call("advance", revision=1, **commit)

@@ -97,6 +97,48 @@ test('approval separates accumulated hold from available funds and conveys no sh
   assert.match(card.data.question, /不授权 Shell/)
 })
 
+test('zero local limit disables review without claiming either provider is out of funds', () => {
+  const card = question({ offers: {}, digest: 'abc', nonce: 'zero', questions: [],
+    remaining: 0, limit_cents: 0, unavailable: { codex: 'budget', claude: 'budget' },
+    required_cents: { codex: 300, claude: 300 } })
+  assert.match(card.data.question, /Caseweave 本地预算 · 月限额 \$0\.00 · 本月可预留 \$0\.00/)
+  assert.match(card.data.question, /已停用高级复审/)
+  assert.match(card.data.question, /未查询供应商账户余额/)
+  assert.match(card.data.question, /Codex 已检测到客户端/)
+  assert.match(card.data.question, /Claude Code 已检测到客户端/)
+  assert.doesNotMatch(card.data.question, /余额不足|批准将真实调用|未找到可执行文件/)
+  assert.deepEqual(card.data.options.map(x => x.label), ['结束并保留报告', '仅让 DS 继续核查'])
+})
+
+test('positive limit distinguishes local reservation shortfall, missing CLI and active offers', () => {
+  const input = { digest: 'abc', nonce: 'one', questions: [], limit_cents: 800,
+    remaining: 100, required_cents: { codex: 200 }, unavailable: { codex: 'budget', claude: 'missing' } }
+  const blocked = question({ ...input, offers: {} }).data
+  assert.match(blocked.question, /Codex 本次需预留 \$2\.00，Caseweave 本月可预留额度不足/)
+  assert.match(blocked.question, /Claude Code 未找到可执行文件/)
+  assert.doesNotMatch(blocked.question, /已停用|批准将真实调用|余额不足/)
+  const mixed = question({ ...input, offers: { claude: { cents: 100 } }, unavailable: { codex: 'budget' },
+    material_notice: '有 1 项点名材料未送审。' }).data
+  assert.match(mixed.question, /有 1 项点名材料未送审。/)
+  assert.match(mixed.question, /批准将真实调用一次/)
+  assert.deepEqual(mixed.options.filter(x => x.label.includes('批准')).map(x => x.label),
+    ['批准一次 Claude Code · CLI 默认 · 预留 $1.00'])
+  const over = question({ ...input, offers: {}, remaining: -75 }).data.question
+  assert.match(over, /本月可预留 \$0\.00（超出限额 \$0\.75）/)
+  assert.doesNotMatch(over, /已停用/)
+})
+
+test('recovery with exhausted monthly funds preserves the prior hold but offers no retry', () => {
+  const { data } = question({ digest: 'abc', nonce: 'two', questions: [], offers: {},
+    previous: { engine: 'codex', number: 1, cents: 300, hint: '请求超时' },
+    unavailable: { codex: 'budget', claude: 'budget' }, limit_cents: 300, remaining: 0 })
+  assert.match(data.question, /保留上次预留 \$3\.00/)
+  assert.match(data.question, /已保留冻结简报/)
+  assert.match(data.question, /月限额 \$3\.00 · 本月可预留 \$0\.00/)
+  assert.doesNotMatch(data.question, /已停用|新批准|批准将真实调用|余额不足/)
+  assert.ok(data.options.every(opt => !opt.label.includes('批准')))
+})
+
 test('a late-bound DSH tool registry still receives tool contributions', () => {
   const registered = []
   const tools = {

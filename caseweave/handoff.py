@@ -108,7 +108,7 @@ def parse_review(c, key, text):
             verdicts = obj["verdicts"]
             check(isinstance(verdicts,list) and len(verdicts)==m["pivot_count"] and len(rows)<=3,
                   "D2 判断或任务数量不匹配")
-            fact_errors = []
+            fact_errors, fact_repairs = [], []
             for i, v in enumerate(verdicts, 1):
                 check(isinstance(v,dict) and v.get("status") in ("support","refute","unknown")
                       and isinstance(v.get("refs"),list)
@@ -122,8 +122,9 @@ def parse_review(c, key, text):
                     if "fact_refs" in v:
                         from . import facts
                         try:
-                            facts.validate(v["fact_refs"], metadata(c, m["investigation"]),
-                                           set(v["refs"]), m["selection"])
+                            repairs = facts.validate(v["fact_refs"], metadata(c, m["investigation"]),
+                                                     set(v["refs"]), m["selection"], repair_integer_text=True)
+                            fact_repairs.extend(dict(pivot=i, **repair) for repair in repairs)
                         except ValueError as error:
                             fact_errors.append(dict(pivot=i, reason=str(error)))
             if fact_errors:
@@ -133,6 +134,11 @@ def parse_review(c, key, text):
                 m["fact_errors"] = fact_errors
                 c.execute("UPDATE packets SET metadata=? WHERE id=?", (json.dumps(m), key))
                 return False
+            if fact_repairs:
+                for repair in fact_repairs:
+                    refs = verdicts[repair["pivot"]-1]["fact_refs"]
+                    refs[repair["index"]]["result"] = repair["result"]
+                m["fact_repairs"] = fact_repairs
             m["verdicts"] = verdicts
         for row in rows:
             check(isinstance(row, dict) and all(isinstance(row.get(k), str)

@@ -81,6 +81,10 @@ def run(book, args):
     print(f"\n{r['project']} / {r['issue']} · {key[:12]} · D2 独立简报")
     print("问题（材料内容）", display(r["question"]))
     print(f"{r['packet']['snapshots']} 段证据，{r['packet']['pivot_count']} 个问题，{len(r['prompt'])} 字符")
+    from .selection import material_notice
+    notice = material_notice(r["packet"].get("selection", {}).get("material_coverage", []))
+    if notice:
+        print(notice)
     parent = book.detail(r["packet"]["investigation"])
     for n, pivot in enumerate(parent["packet"]["steps"]["synthesis"]["pivots"], 1):
         print(f"  Q{n} {display(pivot['question'])}")

@@ -61,14 +61,73 @@ class RevisionChain(unittest.TestCase):
         self.assertEqual(amendment["repairs"][0]["path"],"gaps")
         self.assertEqual(json.loads(amendment["gaps"]),["gap"])
 
+    def test_empty_changes_preserve_full_replacement_and_raw_submission(self):
+        ticket = self.finish()
+        original = self.b.detail(ticket)
+        data = dict(fx.revision(ticket), changed_assessments=[])
+        self.assertNotEqual(data["rca"], fx.FINAL["rca"])
+        invalid = self.submit(4, dict(data, rca=[]), False)
+        self.assertEqual([e["path"] for e in invalid["errors"]], ["rca"])
+        receipt = self.submit(4, data)
+        self.assertEqual(receipt["delivery_status"], "revised")
+        self.assertEqual(receipt["amendment"]["rca"], data["rca"])
+        self.assertNotIn("changed_assessments", receipt["amendment"])
+        raw = flow.recover(self.b, "p", "R", receipt["draft"], 0)["raw"]
+        self.assertEqual(json.loads(raw)["data"]["changed_assessments"], [])
+        self.assertEqual(self.b.detail(ticket)["prompt"], original["prompt"])
+        self.assertEqual(self.b.detail(ticket)["attempts"], original["attempts"])
+
+    def test_historical_empty_patch_rechecked_but_never_auto_accepted(self):
+        ticket = self.finish()
+        data = dict(fx.revision(ticket), changed_assessments=[])
+        with self.b.tx() as c:
+            self.b.event(c, self.key, "DSH", "原始提交", json.dumps(dict(revision=4, data=data)))
+            draft = c.execute("SELECT last_insert_rowid()").fetchone()[0]
+            self.b.event(c, self.key, "Caseweave", "未验收", f"提交 {draft} · legacy conflict")
+        saved = delivery.export(self.b.home, self.key)
+        self.assertEqual(saved["status"], "reviewed_with_gaps")
+        self.assertEqual(saved["errors"], [dict(draft_id=draft, reason="legacy conflict")])
+        self.assertFalse(saved["draft_accepted"])
+        self.assertEqual(saved["validation"]["errors"], [])
+        self.assertIsNone(saved["amendment"])
+        accepted = self.submit(4, dict(reuse_draft=draft))
+        self.assertEqual(accepted["amendment"]["rca"], data["rca"])
+
+    def test_frozen_source_error_and_independent_revision(self):
+        ticket = self.finish()
+        before = self.b.detail(self.key)["packet"]["sources"]
+        receipt = flow.compact(self.submit(4, dict(sources=fx.OBS["sources"]), False), "advance")
+        self.assertEqual({e["path"] for e in receipt["errors"]}, {"sources","gaps","next_test","decisions"})
+        self.assertIn("证据已冻结", receipt["error"])
+        self.assertIn("勿用 reuse_draft", receipt["recovery"])
+        self.assertIn("gaps、next_test、decisions", receipt["recovery"])
+        self.assertIn("sources 已冻结", receipt["next"])
+        self.assertIn("整体替换只传 rca", receipt["next"])
+        self.assertEqual(self.submit(4, fx.revision(ticket))["delivery_status"], "revised")
+        self.assertEqual(self.b.detail(self.key)["packet"]["sources"], before)
+
+    def test_ambiguous_edits_and_invalid_empty_types_still_rejected(self):
+        data = fx.revision(self.finish())
+        changes = [dict(index=1, value=fx.INTERVAL)]
+        conflict = self.submit(4, dict(data, changed_assessments=changes), False)
+        self.assertIn("局部替换只传 changed_assessments", conflict["error"])
+        self.assertIn("勿用 reuse_draft", conflict["recovery"])
+        for value in (None, False, 0, "", {}):
+            bad = self.submit(4, dict(data, changed_assessments=value), False)
+            self.assertIn("必须是数组", bad["error"])
+            self.assertTrue(bad["pause_revision"])
+            self.assertIn("停止自动提交", bad["recovery"])
+        self.assertNotIn("amendment", self.b.detail(self.key)["packet"])
+
     def test_invalid_chains_and_forged_future_revision(self):
         future = self.submit(4,dict(gaps="early"),False)
         self.finish()
         for prior in [future["draft"],True,-1,0,2**80,self.start["investigation"]]:
             bad = self.submit(4,dict(reuse_draft=prior, next_test="test",decisions=[fx.TAKE]),False)
             self.assertFalse(bad["accepted"])
-        for item in [None,[],[dict(index=0,value=fx.INTERVAL)], [dict(index=1,value=fx.INTERVAL)]*2]:
-            self.submit(4,dict(rca=[fx.INTERVAL], changed_assessments=item),False)
+        for item in [[dict(index=0,value=fx.INTERVAL)], [dict(index=1,value=fx.INTERVAL)]*2]:
+            invalid = self.submit(4,dict(changed_assessments=item),False)
+            self.assertIn("不重复的原判断序号", invalid["error"])
         self.assertNotIn("amendment", self.b.detail(self.key)["packet"])
 
     def test_cross_issue_and_revision(self):

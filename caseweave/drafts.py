@@ -23,8 +23,12 @@ def _apply(base, patch, revision_mode):
     if not revision_mode or "changed_assessments" not in patch:
         return data
     changes = data.pop("changed_assessments")
-    require("rca" not in patch and isinstance(changes, list)
-            and isinstance(base.get("rca"), list), "changed_assessments 需基于已有 rca，不能同时传 rca")
+    require(isinstance(changes, list), "changed_assessments 必须是数组，不改判断时可省略")
+    # Empty edits are a no-op. The full or inherited RCA still goes through validation.
+    if not changes:
+        return data
+    require("rca" not in patch, "整体替换只传 rca，局部替换只传 changed_assessments，非空补丁不能同时传 rca")
+    require(isinstance(base.get("rca"), list), "局部替换需已有 rca，否则请提交完整 rca")
     rows = list(base["rca"])
     seen = set()
     for item in changes:

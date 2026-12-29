@@ -57,6 +57,18 @@ def smoke(url):
         page.on("dialog", lambda dialog: dialog.accept())
         page.goto(url)
         page.get_by_text("离线演示 · 模拟费用").wait_for()
+        # Exercise the D2 audit panel with untrusted path and reply text.
+        panel = page.evaluate("""() => {
+            const box = document.createElement('div')
+            box.innerHTML = audit({inputs:'[]', prompt:'x', followups:[], packet:{
+                kind:'d2', investigation:'test', snapshots:1, pivot_count:1,
+                selection:{local_sources:2, source_ids:[1], local_checks:1, check_ids:[1],
+                    material_coverage:[{path:'<img>', status:'unsent'}]},
+                fact_repairs:[{id:'F1', original:'12', result:12}],
+            }})
+            return [box.textContent, box.querySelectorAll('img').length]
+        }""")
+        assert "<img> · 已取证但未送审" in panel[0] and "复审引用格式修正" in panel[0] and not panel[1]
         page.locator("#new").click()
         page.locator("#dq").fill("比较两组用户构成是否引入偏差？")
         page.locator("#branches input").first.check()

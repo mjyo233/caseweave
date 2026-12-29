@@ -82,6 +82,10 @@ function audit(r){
  const ids=JSON.parse(r.inputs);
  return '<div class="panel"><b>'+kinds[m.kind]+'</b> · '+
  (m.kind==='d2'?'D2 · '+m.snapshots+' 段原文 · '+m.pivot_count+' 个关键问题 · '+r.prompt.length+' 字符'+
+ (m.selection?.material_coverage?.length?'<h3>点名材料 · 仅核对是否有摘录</h3>'+m.selection.material_coverage.map(row=>
+ '<p>'+esc(row.path)+' · '+esc(({unrecorded:'未取证',unsent:'已取证但未送审',sent:'已送审摘录'})[row.status]||'未知')+'</p>').join(''):'')+
+ (m.fact_errors?.length?'<h3>复审引用未通过</h3>'+block(JSON.stringify(m.fact_errors,null,2)):'')+
+ (m.fact_repairs?.length?'<h3>复审引用格式修正 · 答复原文保留</h3>'+block(JSON.stringify(m.fact_repairs,null,2)):'')+
  (m.selection?'<details><summary>交接范围 · 原文 '+m.snapshots+'/'+m.selection.local_sources+' · 计算 '+m.selection.check_ids.length+'/'+m.selection.local_checks+'</summary>按 D2 编号排列的本地原文编号 '+esc(m.selection.source_ids.join(', '))+'<br>本地计算编号 '+esc(m.selection.check_ids.join(', '))+
  (m.selection.gaps?.length?'<h3>依赖未声明、本地缺证或送审受限</h3>'+block(JSON.stringify(m.selection.gaps,null,2)):'')+
  (Object.keys(m.selection.covered_by||{}).length?'<h3>合并摘录 · 本地编号到覆盖它的编号</h3>'+block(JSON.stringify(m.selection.covered_by,null,2)):'')+'</details>':'')+

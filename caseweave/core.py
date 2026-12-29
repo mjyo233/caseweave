@@ -261,8 +261,15 @@ class Book(handoff.Investigation):
             attempts.finish(c,key,attempt,now(),category,usage,error)
             c.execute("UPDATE requests SET status=?,reply=?,session=?,usage=? WHERE id=?",
                       ("failed" if error else "done",text,session,usage,key))
-            if not error and not handoff.parse_review(c,key,text):
-                self.event(c,key,"Caseweave","答复格式异常","保留原文，未生成任务。请人工审阅。")
+            if not error:
+                parsed = handoff.parse_review(c,key,text)
+                meta = handoff.metadata(c,key)
+                if not parsed:
+                    reasons = [f"Q{x['pivot']} {x['reason']}" for x in meta.get("fact_errors", [])]
+                    self.event(c,key,"Caseweave","答复格式异常",
+                               "保留原文，未生成任务。请人工审阅。" + "。".join(reasons))
+                elif meta.get("fact_repairs"):
+                    self.event(c,key,"Caseweave","复审引用格式修正",json.dumps(meta["fact_repairs"]))
             self.event(c,key,r["engine"],"调用失败" if error else "模型答复",text)
 
     def overview(self):

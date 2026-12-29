@@ -97,6 +97,10 @@ def read(c, key, project=None):
             and review["issue"] == row["issue"] and review["question"] == row["question"],
             "复审关联不一致")
     result.update(review_status=review["status"], usage=_usage(c, review))
+    if meta.get("selection", {}).get("material_coverage"):
+        result["material_coverage"] = meta["selection"]["material_coverage"]
+    if meta.get("fact_repairs"):
+        result["fact_repairs"] = meta["fact_repairs"]
     if review["status"] == "done":
         result.update(status="reviewed", review=review["reply"])
         if "amendment" in state:

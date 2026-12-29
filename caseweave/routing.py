@@ -104,7 +104,7 @@ def review_ticket(book, c, cfg, key):
     return key
 
 
-def preflight(root, question, materials, *, c=None, project=None, resume=False):
+def preflight(root, question, materials, *, c=None, project=None, resume=False, known=()):
     """Probe declared inputs without enumerating directories or reading content."""
     if not isinstance(materials, list) or len(materials) > 24:
         reject("unsafe_material", "materials 至多 24 个项目相对路径或已授权的 @别名/相对路径。")
@@ -115,6 +115,9 @@ def preflight(root, question, materials, *, c=None, project=None, resume=False):
                           r'(issue\.md)(?![a-z0-9_./\\-])', question, re.I)
         if match:
             materials = [match[1]]
+    # Keep project-relative names or aliases only. A trailing slash records
+    # directory scope without enumerating it or assuming full coverage.
+    names = []
     for name in materials:
         if (not isinstance(name, str) or not name.strip() or len(name) >= 400 or not name.isprintable()
                 or ":" in name or "\\" in name or not Path(name).parts or Path(name).is_absolute()
@@ -122,10 +125,10 @@ def preflight(root, question, materials, *, c=None, project=None, resume=False):
             reject("unsafe_material", "材料须使用项目相对路径或已授权的 @别名/相对路径。外部目录需本人登记别名，禁止绝对路径。")
         try:
             if name.startswith("@"):
-                with assets.opened(c, project, name, probe=True):
-                    pass
+                with assets.opened(c, project, name, probe=True) as fd:
+                    names.append(str(Path(name)) + ("/" if stat.S_ISDIR(os.fstat(fd).st_mode) else ""))
                 continue
-            if resume:
+            if resume and (known is None or str(Path(name)) in known or str(Path(name)) + "/" in known):
                 # Existing investigations survive loss of the original workspace files.
                 continue
             path = Path(root)
@@ -140,6 +143,7 @@ def preflight(root, question, materials, *, c=None, project=None, resume=False):
             access = os.R_OK | (os.X_OK if stat.S_ISDIR(mode) else 0)
             if not os.access(path, access, follow_symlinks=False):
                 raise PermissionError
+            names.append(str(path.relative_to(root)) + ("/" if stat.S_ISDIR(mode) else ""))
         except RouteError:
             raise
         except assets.NotGranted as exc:
@@ -150,6 +154,7 @@ def preflight(root, question, materials, *, c=None, project=None, resume=False):
             reject("missing_material", f"当前项目缺少 {name}。请核对路径和大小写，补齐后在本对话重新发起。")
         except OSError:
             reject("unreadable_material", f"材料 {name} 无法读取。请本人检查挂载和可读性后再继续。")
+    return list(dict.fromkeys(names))
 
 
 def investigation(book, cfg, op, args):
@@ -164,8 +169,9 @@ def investigation(book, cfg, op, args):
                 issue = linked(book, c, cfg)["issue"]
         state = flow.start(book, project, valid(issue), question,
                            bind=lambda c, key: binding(c, cfg, key),
-                           preflight=lambda c, resume: preflight(cfg["root"], question, args.get("materials", []),
-                                                                c=c, project=project, resume=resume))
+                           preflight=lambda c, resume, known: preflight(
+                               cfg["root"], question, args.get("materials", []),
+                               c=c, project=project, resume=resume, known=known))
     else:
         with book.tx() as c:
             issue = linked(book, c, cfg)["issue"]
@@ -224,4 +230,6 @@ def investigation(book, cfg, op, args):
         state["next"] = ("交付报告、限制和票号。新完成调查且用户没有要求仅本地时，或用户明确要求复审时，"
                          "仅调用一次 caseweave_review，无需参数。等待用户选择，禁止代选、轮询或自动重试。"
                          "对照复审意见与原结论，说明证据缺口。")
+    if state.get("material_notice"):
+        state["next"] += " " + state["material_notice"]
     return state

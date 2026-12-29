@@ -1,4 +1,6 @@
 """Investigation-local calculation IDs. Only literals and arithmetic are checked."""
+import json
+
 from . import exact
 from .core import require
 
@@ -59,29 +61,50 @@ def catalog(state):
     return result
 
 
-def validate(entries, state, refs, selection=None):
-    """A structured citation is an exact copy, never arbitrary model prose."""
+def _describe(value):
+    """Do not echo arbitrary text from a malformed model reply into diagnostics."""
+    kind = {int: "整数", bool: "布尔值", float: "浮点数", str: "字符串",
+            list: "数组", dict: "对象", type(None): "null"}.get(type(value), "未知类型")
+    if type(value) in (int, bool, float) or (
+            isinstance(value, str) and len(value) <= 64 and exact.NUMBER.fullmatch(value)):
+        return kind + " " + json.dumps(value)[:80]
+    return kind
+
+
+def validate(entries, state, refs, selection=None, *, repair_integer_text=False):
+    """Strict by default. Return any exact D2 integer repairs without mutating the input."""
     require(isinstance(entries, list) and 1 <= len(entries) <= 128, "fact_refs 需非空数组，最多 128 项")
     pool = {item["id"]: item for item in catalog(state)}
-    seen = set()
+    seen, repairs = set(), []
     for pos, entry in enumerate(entries):
         path = f"fact_refs[{pos}]"
         require(isinstance(entry, dict) and isinstance(entry.get("id"), str)
                 and entry["id"] in pool and entry["id"] not in seen, path+" 需本调查不重复的 F 编号")
         key = entry["id"]
         seen.add(key)
+        if selection is not None:
+            require(int(key[1:]) in selection.get("check_ids", []), path+" 引用了未送审计算")
         fact = pool[key]
         require(fact["arithmetic_verified"], path+" 核算失败")
         expected = citation(int(key[1:]), fact)
-        for field in ("result", *LABELS):
+        actual, result = entry.get("result"), expected["result"]
+        # Compare against the exact decimal rendering, never int()/float() on model output.
+        if (repair_integer_text and selection is not None and type(result) is int
+                and type(actual) is str and actual == str(result)):
+            repairs.append(dict(index=pos, id=key, conversion="string_to_integer",
+                                original=actual, result=result))
+        elif type(actual) is not type(result) or actual != result:
+            received = _describe(actual) if "result" in entry else "字段缺失"
+            raise ValueError(f"{path}.result 与 {key} 不符，期望{_describe(result)}，收到{received}")
+        for field in LABELS:
             require((field in entry) == (field in expected)
                     and type(entry.get(field)) is type(expected.get(field))
                     and entry.get(field) == expected.get(field), f"{path}.{field} 与 {key} 不符")
         require(entry.keys() == expected.keys(), path+" 含未知字段")
         ids = {item["source_id"] for item in fact["inputs"]}
         if selection is not None:
-            require(int(key[1:]) in selection.get("check_ids", []), path+" 引用了未送审计算")
             mapping = {n: i for i, n in enumerate(selection["source_ids"], 1)}
             aliases = selection.get("covered_by", {})
             ids = {mapping.get(aliases.get(str(n), n)) for n in ids}
         require(ids <= refs, path+" 需在 refs 引用该计算的全部输入证据")
+    return repairs

@@ -73,6 +73,26 @@ class Live(unittest.TestCase):
         self.assertEqual(self.choose("codex")["status"], "cancel")
         self.assertEqual(self.book.detail(self.key)["status"], "pending")
 
+    @patch("caseweave.dsh.shutil.which", side_effect=lambda engine: "/local/cli" if engine == "codex" else None)
+    @patch("caseweave.dsh.agents.execute")
+    def test_local_budget_preview_never_authorizes_an_unavailable_client(self, execute, _):
+        for limit in (0, 125):
+            self.book.limit = limit
+            cards = []
+            def choose():
+                return dict(choice="codex", nonce=cards[0]["nonce"])
+            result = dsh.handle(self.book, self.cfg, {}, choose, cards.append)
+            card, = cards
+            self.assertEqual((card["limit_cents"], card["remaining"]), (limit, limit))
+            self.assertEqual(card["offers"], {})
+            self.assertEqual(card["unavailable"], {"codex": "budget", "claude": "missing"})
+            self.assertEqual(card["required_cents"], {"codex": 300})
+            self.assertNotIn("/local/cli", str(card))
+            self.assertEqual(result["status"], "cancel")
+        execute.assert_not_called()
+        self.assertEqual(self.book.detail(self.key)["attempts"], [])
+        self.assertEqual(self.book.detail(self.key)["status"], "pending")
+
     @patch("caseweave.dsh.shutil.which", return_value="/local/cli")
     def test_stale_packet_and_budget(self, _):
         other = self.make("B")

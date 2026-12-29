@@ -1,10 +1,36 @@
 """Deterministic, dependency-aware D2 selection over frozen snapshots only."""
 from collections import Counter
 from itertools import combinations, zip_longest
+from pathlib import PurePosixPath
 
 from .core import require
 
 ROLES = ("identity", "interpretation", "normal", "abnormal", "counter", "checks")
+
+
+def material_coverage(state, sent=None):
+    """Check for excerpts, not semantic completeness. Never reopen project files."""
+    names = state.get("requested_materials", [])
+    if not names:
+        return []
+    paths = {i: str(PurePosixPath(s["ref"]["file"])) for i, s in enumerate(state["sources"], 1)}
+    rows = []
+    for name in names:
+        ids = {i for i, path in paths.items()
+               if (path.startswith(name) if name.endswith("/") else path == name)}
+        status = "unrecorded"
+        if ids:
+            status = "recorded" if sent is None else ("sent" if ids.intersection(sent) else "unsent")
+        rows.append(dict(path=name, status=status))
+    return rows
+
+
+def material_notice(rows):
+    counts = Counter(row["status"] for row in rows)
+    if not (counts["unrecorded"] or counts["unsent"]):
+        return ""
+    return (f"点名材料中 {counts['unrecorded']} 项未取证，{counts['unsent']} 项已取证但未送审。"
+            "已声明依赖的覆盖情况不能证明材料完整。")
 
 
 def validate(dependencies, sources, checks):
@@ -226,4 +252,6 @@ def select(state, build):
                 covered_by={str(i): j for i, j in aliases.items() if i != j}, gaps=gaps)
     if version == 3:
         meta["coverage"] = coverage(state, meta)
+    if state.get("requested_materials"):
+        meta["material_coverage"] = material_coverage(state, order)
     return prompt, meta

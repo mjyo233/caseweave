@@ -39,6 +39,20 @@ def check_delivery(page):
                 assert data["reconciliation"][0]["candidate"]["accepted"] is False
                 assert data["draft"]["report"] == "<img>draft"
                 assert not data["draft_accepted"] and data["review"]
+                from caseweave import corrections, routing
+                case.submit(4, revision(ticket))
+                cfg = dict(project="p", root=str(case.root), session="offline-smoke")
+                with case.b.tx() as c:
+                    routing.binding(c, cfg, case.key)
+                cards = []
+                result = corrections.handle(case.b, cfg, dict(revision=5, changes=[
+                    dict(id=1, previous="accept", decision="reject")]),
+                    lambda: dict(nonce=cards[0]["nonce"], choice="correct"), cards.append)
+                assert result["status"] == "corrected"
+                page.reload()
+                page.locator(f'#list [data-id="{case.key}"]').click()
+                page.get_by_text("已由本人更正一次", exact=False).first.wait_for()
+                page.get_by_text("原命题成立 (accept) → 原命题不成立 (reject)", exact=False).first.wait_for()
                 assert len(case.b.detail(ticket)["attempts"]) == 1
             finally:
                 server.shutdown()

@@ -10,7 +10,7 @@ const boxLabels={white:"源码可见",gray:"部分实现可见",black:"仅外部
 const levels={L0:"现象",L1:"首个异常",L2:"异常区间",L3:"机制",L4:"实现"};
 const strengths={confirmed:"已证实",inferred:"推断",conditional:"有条件",insufficient:"证据不足"};
 const confidence={high:"高",medium:"中",low:"低"};
-const choices={accept:"采纳",reject:"驳回",unresolved:"未决"};
+const choices={accept:"原命题成立 (accept)",reject:"原命题不成立 (reject)",unresolved:"原命题未决 (unresolved)"};
 const refs=ids=>ids?.length?ids.map(i=>'#'+esc(i)).join(' '):'未知';
 function assessments(rows){
  return (rows||[]).map(x=>'<h3>'+esc(x.component)+(x.component_ids?' · '+esc(x.component_ids.join('/')):'')+' · '+esc(x.level)+' '+levels[x.level]+
@@ -30,7 +30,10 @@ function engineering(m){
    (v?'复审 · '+esc(v.status)+' · '+esc(v.reason)+' · '+refs(v.local_refs)+'<br>':'')+
    (d?'DS '+choices[d.decision]+' · '+esc(d.reason)+' · '+refs(d.refs):'');
  }).join('');
- return (a?'<h2>综合修订</h2>'+block(a.report)+assessments(a.rca)+'<h3>剩余缺口与验证</h3>'+block(a.gaps+'\n'+a.next_test):'')+
+ const correction=a?.decision_correction;
+ const history=correction?'<h3>已由本人更正一次 · v'+esc(correction.base_revision)+' → v'+esc(m.revision)+'</h3>'+
+  correction.changes.map(c=>'<p>Q'+esc(c.id)+' · '+esc(choices[c.previous])+' → '+esc(choices[c.decision])+'</p>').join(''):'';
+ return (a?'<h2>综合修订</h2>'+history+block(a.report)+assessments(a.rca)+'<h3>剩余缺口与验证</h3>'+block(a.gaps+'\n'+a.next_test):'')+
   components+interval+(a?.boundary_correction?'<h3>边界修正 · 保留原判断</h3>'+block(JSON.stringify(a.boundary_correction,null,2)):'')+(a?'<details><summary>初稿分级</summary>'+assessments(s.synthesis.rca)+'</details>':assessments(s.synthesis?.rca))+questions;
 }
 const deliveryNames={investigated:'已调查',reviewed:'已复审',revision_draft:'修订草稿待验收',reviewed_with_gaps:'已复审，修订未验收',revised:'已综合修订'};

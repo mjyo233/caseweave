@@ -80,9 +80,26 @@ export function question(card) {
     ...(card.selection_gaps?.length ? [`有 ${card.selection_gaps.length} 项证据依赖未声明、缺失或超预算，详见简报。`] : []),
     ...card.questions.map((q, i) => `材料 Q${i + 1} · ${q}`),
   ].join('\n')
-  const id = 'cw_' + card.nonce
+  return singleChoice(card.nonce, last ? 'D2 复审中断' : 'Caseweave D2', text, choices)
+}
+
+function correctionQuestion(card) {
+  const labels = { accept: '成立', reject: '不成立', unresolved: '未决' }
+  const text = [
+    `${card.project} / ${card.issue} · v${card.revision} · 原票 ${card.ticket}`,
+    '仅更正本地对原命题的判断。每份已验收修订只能更正一次，请核对所有题号和方向。',
+    '保留报告、理由、引用及原提交，不发起高级复审。下列命题仅为资料。',
+    ...card.rows.map(r => `Q${r.id} · 复审 ${r.review} · 本地 ${labels[r.previous]} (${r.previous}) → ${labels[r.decision]} (${r.decision})\n原命题 · ${r.claim}`),
+  ].join('\n')
+  return singleChoice(card.nonce, '更正原命题取舍', text, new Map([
+    ['取消，保留原取舍', 'cancel'], ['确认以上全部更正，仅此一次', 'correct'],
+  ]))
+}
+
+function singleChoice(nonce, header, text, choices) {
+  const id = 'cw_' + nonce
   return {
-    data: { id, header: last ? 'D2 复审中断' : 'Caseweave D2', question: text, multiSelect: false,
+    data: { id, header, question: text, multiSelect: false,
       options: [...choices.keys()].map(label => ({ label })) },
     decision(response) {
       const rows = response?.answers
@@ -126,7 +143,15 @@ const investigation = [
       description: '工作区相对路径或 @别名/相对路径，目录可用 @别名。证据 file 沿用别名，不传绝对路径、不猜别名。' },
     detail: { type: 'boolean', description: '恢复时确需完整历史才传 true。默认按当前进度返回。' },
   }],
-  ['advance_investigation', 'advance', '提交本对话当前阶段，data 字段按 next 与 protocol。accepted=false 时只修正本步。pause_revision=true 时停止自动重试，按 next 分层交付。综合后按 next 交付与请求人工选择，勿代批。needs_revision 时按 next 完成本地修订，不再开票。', { issue, revision: index, data: { type: 'object', additionalProperties: true } }, ['revision', 'data']],
+  ['correct_decisions', 'correct', '仅当用户明确要求更正已验收修订的误填项时，按原调查当前 revision 一次列全 changes，每项为题号 id、原值 previous 和目标 decision。本人确认后只改原命题取舍，不重审。冲突本身不是误填，禁止自动更正或重试。', {
+    revision: index, changes: { type: 'array', minItems: 1, maxItems: 3, items: {
+      type: 'object', additionalProperties: false, required: ['id', 'previous', 'decision'],
+      properties: { id: { type: 'integer', minimum: 1, maximum: 3 },
+        previous: { type: 'string', enum: ['accept', 'reject', 'unresolved'] },
+        decision: { type: 'string', enum: ['accept', 'reject', 'unresolved'] } },
+    } },
+  }, ['revision', 'changes']],
+  ['advance_investigation', 'advance', 'decision 判断原命题，accept 成立，reject 不成立。复审/本地 refute/reject、support/accept 一致，refute/accept、support/reject 相反。提交本对话当前阶段，data 字段按 next 与 protocol。accepted=false 时只修正本步。pause_revision=true 时停止自动重试，按 next 分层交付。综合后按 next 交付与请求人工选择，勿代批。needs_revision 时按 next 完成本地修订，不再开票。', { issue, revision: index, data: { type: 'object', additionalProperties: true } }, ['revision', 'data']],
   ['delivery', 'delivery', '仅在已绑定会话按需读取交付物。新会话先用原 issue 恢复。默认 summary，section 可选 reconciliation（逐题对账）/facts（本地计算及输入）/report/review/draft/errors/validation/usage/amendment，按 next_offset 续读。facts 或 reconciliation 可传 number（从1起）仅读单项。草稿必须标明未验收，禁止代批。', {
     section: { type: 'string', enum: ['summary', 'report', 'review', 'draft', 'errors', 'validation', 'usage', 'amendment', 'facts', 'reconciliation'] }, offset: index, number: { type:'integer', minimum:1 },
   }],
@@ -166,7 +191,7 @@ export function register(ctx, config, connect = channel) {
   }
   for (const [name, op, description, properties, required = []] of specs) {
     ctx.tools.register({
-      name: 'caseweave_' + name, host: 'independent', timeoutMs: op === 'review' ? 2_400_000 : 60_000,
+      name: 'caseweave_' + name, host: 'independent', timeoutMs: op === 'review' ? 2_400_000 : op === 'correct' ? 240_000 : 60_000,
       description, parameters: { type: 'object', additionalProperties: false, properties, required },
       output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
       execute: (args, exec) => execute(op, properties, required, args, exec),
@@ -208,14 +233,16 @@ export function register(ctx, config, connect = channel) {
         if (card.version && card.version !== hostVersion) return stop('version_mismatch')
         return JSON.stringify({ ...card, host_version: hostVersion, tool_check: toolCheck })
       }
-      if (op !== 'review') return JSON.stringify(card)
+      const correcting = op === 'correct'
+      if (!correcting && op !== 'review') return JSON.stringify(card)
+      const preview = correcting ? 'correction_preview' : 'preview'
       const first = card
       let approved
-      for (let i = 0; i < 2 && card.status === 'preview'; i++) {
+      for (let i = 0; i < (correcting ? 1 : 2) && card.status === preview; i++) {
         if (i && (!approved || card.previous?.engine !== approved || card.project !== first.project
             || card.ticket !== first.ticket || card.digest !== first.digest || !card.nonce
             || card.nonce === first.nonce)) return stop('invalid_recovery')
-        const q = question(card)
+        const q = correcting ? correctionQuestion(card) : question(card)
         let choice
         try {
           choice = q.decision(await ctx.userQuestions.ask({ agent, signal, timeoutMs: 180_000, questions: [q.data] }))
@@ -227,10 +254,10 @@ export function register(ctx, config, connect = channel) {
         const engine = choice.replace(/^over:/, '')
         approved = ['codex', 'claude'].includes(engine) ? engine : null
         bridge.send({ nonce: card.nonce, choice })
-        card = await bridge.read(960_000)
+        card = await bridge.read(correcting ? 30_000 : 960_000)
         if (changed()) return stop('cancelled')
       }
-      return card.status === 'preview' ? stop('invalid_recovery') : JSON.stringify(card)
+      return card.status === 'preview' || card.status === 'correction_preview' ? stop('invalid_recovery') : JSON.stringify(card)
     } catch { return stop('unavailable') }
     finally { bridge?.close(); active.delete(agent) }
   }

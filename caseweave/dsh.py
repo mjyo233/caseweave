@@ -240,6 +240,10 @@ def serve(profile):
         book.limit = min(book.limit, config["limit"])
         if config.get("multi"):
             config = routing.context(book, config, request)
+            if request["op"] == "correct":
+                from . import corrections
+                send(corrections.handle(book, config, request["args"], read, send))
+                return
             if request["op"] != "review":
                 op, args = request["op"], dict(request["args"])
                 detail = args.pop("detail",False) if op=="start" else False

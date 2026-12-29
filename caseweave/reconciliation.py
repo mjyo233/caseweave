@@ -38,7 +38,8 @@ def _status(done, claim, review, decision):
     if not decision:
         return "review_only", "仅有复审意见。核对所引原文和适用范围，不将其当作本地裁决。"
     if (review["status"] == "support") != (decision["decision"] == "accept"):
-        return "conflict", "对同一命题取舍相反。对照双方引文、前提和反例，保留分歧。"
+        position = "接受原命题（成立）" if decision["decision"] == "accept" else "否定原命题（不成立）"
+        return "conflict", f"本地{position}，与复审 {review['status']} 相反。核对双方依据，保留真实分歧。"
     return "agreement", "仅表示两份判断方向一致。引用与适用范围仍须核实。"
 
 
@@ -71,6 +72,10 @@ def compare(state, meta, saved):
         decision = _decision(saved["amendment"], i, count, sent)
         candidate = _decision(saved["draft"], i, count, sent, draft_id=saved["draft_id"])
         status, action = _status(done, claim, review, decision)
+        amendment = saved.get("amendment") or {}
+        if status == "conflict":
+            action += ("本次调查已用过一次更正，保留分歧。" if amendment.get("decision_correction") else
+                       "如为误填，待用户明确要求后用 DSH 多项目工具 caseweave_correct_decisions 一次更正，勿自动改判。")
         if problems:
             action = "复审事实引用未通过核验。先对照事实编号、对象和原文，保持未决。"
         if candidate:

@@ -125,7 +125,7 @@ def compact(state, op):
             "ticket", "local_only", "accepted", "draft", "drafts", "pending_draft",
             "error", "errors", "repairs", "recovery", "needs_revision", "protocol", "next",
             "assessment_context", "revision_protocol", "delivery_status", "delivery_preview", "selection_gaps",
-            "material_coverage", "pause_revision", "reconciliation_summary")
+            "material_coverage", "pause_revision", "reconciliation_summary", "decision_correction")
     receipt = {k: state[k] for k in keys if k in state}
     evidence = state["evidence"]
     receipt["evidence_count"] = len(evidence)
@@ -272,13 +272,25 @@ def resume(book, c, project, key, question, state):
             from . import delivery
             saved = delivery.read(c, key, project)
             result["delivery_status"] = saved["status"]
+            correction = (saved.get("amendment") or {}).get("decision_correction")
+            if correction:
+                result["decision_correction"] = correction
+                result["next"] += " 原稿中的取舍已由本人更正一次，以当前对账为准。不可再次更正。"
             if saved.get("reconciliation"):
                 result["reconciliation_summary"] = [
                     dict(pivot=row["pivot"], status=row["status"], coverage=row["coverage"]["status"],
                          review=(row["review"] or {}).get("status"), decision=(row["decision"] or {}).get("decision"),
                          next=row["next"])
                     for row in saved["reconciliation"]]
-                result["next"] += " 对账逐题区分已验收决定、候选与未决；不按模型等级表决。"
+                conflicts = [f"Q{r['pivot']} " + ("接受" if r["decision"] == "accept" else "否定") + "原命题"
+                             for r in result["reconciliation_summary"] if r["status"] == "conflict"]
+                if conflicts:
+                    result["next"] += " " + "、".join(conflicts) + "，与复审相反。明确告知用户，保留真实分歧。"
+                    if not correction:
+                        result["next"] += (" 如为误填，仅在用户明确要求后用 DSH 多项目入口 caseweave_correct_decisions "
+                                           "一次更正全部误填项，勿自动改判。")
+                else:
+                    result["next"] += " 对账逐题区分已验收决定、候选与未决，不按模型等级表决。"
             if result.get("needs_revision") and (saved["draft_id"] or saved["errors"]):
                 result["delivery_preview"] = delivery_preview(saved)
                 if saved["validation"]:

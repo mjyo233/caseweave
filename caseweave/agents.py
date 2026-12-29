@@ -44,6 +44,7 @@ def serve_mcp(book,project):
     @m.tool()
     def advance_investigation(issue:str, revision:int, data:Any)->dict[str,Any]:
         """提交当前阶段 data 对象（字段见 next、protocol）。先存原稿，按返回的新 revision 继续。
+        decision 只判断原命题，accept 成立，reject 不成立。复审/本地 refute/reject、support/accept 一致，refute/accept、support/reject 相反。
         accepted=false 时仅修正这一步。done 且 needs_revision 时按 next 综合修订一次，否则交付结论、限制和票号。仅用户在原生卡片中可选择付费复审。"""
         return instructions(flow.advance(book, project, issue, revision, data))
 

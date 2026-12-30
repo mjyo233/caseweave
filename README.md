@@ -6,6 +6,8 @@ Caseweave 是一个本地、单用户的多项目调查工作台。你在 DSH We
 
 0.4.4 是适用于 Linux / WSL2 的原型。项目名为暂定名称。没有云同步、自动付费循环或远程多用户服务。
 
+在 Linux / WSL 验证体验版可用 [R20 快捷菜单](benchmarks/r20/README.md)。先做离线模拟，再按需启动本机 DSH Web、恢复测试或打包结果。
+
 ## DSH Web 多项目模式
 
 [多项目接入指南](docs/DSH-WEB.md) · 加载一次 `prepare.py --all-projects` 生成的原生补丁。每个工单开一个对话，直接说「用 Caseweave 调查 ISSUE.md」。调查和 D2 复审按当前本地工作区根目录与会话匹配。不同工程可用相同工单号，月度预留按账本共享。新版多项目补丁在明确发起新调查时自动登记当前本地工程，无需逐项 add 或重启 DSH。可用 `--registered-only` 限定到事先登记的项目。单项目 MCP 和独立测试补丁继续限定原工作区。

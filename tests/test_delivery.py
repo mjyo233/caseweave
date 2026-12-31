@@ -123,3 +123,52 @@ class Delivery(unittest.TestCase):
         with patch("caseweave.web.execute") as run, urllib.request.urlopen(req) as res:
             self.assertEqual(json.load(res)["delivery"], self.read())
             run.assert_not_called()
+
+
+class LocalResult(unittest.TestCase):
+    setUp = fx.Assessment.setUp
+    prepare = fx.Assessment.prepare
+    submit = fx.Assessment.submit
+    ticket = Delivery.ticket
+    finish = Delivery.finish
+
+    def lookup(self, args, bound=None):
+        with self.b.tx() as c:
+            return delivery.readout(c, 'p', bound, args)
+
+    def test_readout_cannot_select_recent_foreign_or_wrong_bound_issue(self):
+        self.ticket()
+        self.assertEqual(self.lookup({})['status'], 'unbound_session')
+        self.assertEqual(self.lookup(dict(issue=self.issue), ('p', 'another'))['status'], 'mismatch')
+        with self.b.tx() as c:
+            self.assertEqual(delivery.readout(c, 'foreign', None, dict(issue=self.issue))['status'], 'mismatch')
+        self.assertEqual(self.lookup(dict(page=True), ('p',self.key))['status'], 'invalid_result')
+
+    def test_no_model_read_after_each_interruption_and_restart(self):
+        from caseweave.core import Book
+        from benchmarks.r20 import lab
+        from io import StringIO
+        from types import SimpleNamespace
+        t = self.ticket()
+        self.finish(t)
+        for label in ('无已验收修订', '未验收草稿', '原调查已保存 · 已验收修订'):
+            if label == '未验收草稿':
+                for _ in range(2):
+                    self.submit(4, dict(fx.revision(t), next_test=''), False)
+            elif label.startswith('原调查'):
+                self.submit(4, dict(fx.revision(t),report='restored\x1b[2J report'))
+            self.b = Book(self.b.home)
+            before = self.b.db.read_bytes()
+            run = SimpleNamespace(snapshot=lambda: ({}, self.issue, delivery.export(self.b.home, self.key)))
+            with patch('caseweave.agents.execute') as execute, patch('sys.stdout', new_callable=StringIO) as output, \
+                    patch('builtins.input', return_value='q'):
+                page = self.lookup(dict(issue=self.issue))
+                lab.show_result(run)
+                execute.assert_not_called()
+                self.assertIn(page['text'],output.getvalue())
+            self.assertIn(label, page['text'])
+            self.assertIn('private report',page['text'])
+            self.assertIn('not universal',page['text'])
+            self.assertNotIn('not-for-export',page['text'])
+            self.assertNotIn('\x1b',page['text'])
+            self.assertEqual(self.b.db.read_bytes(),before)

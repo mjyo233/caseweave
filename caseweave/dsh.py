@@ -232,7 +232,7 @@ def serve(profile):
     try:
         config = json.loads(Path(profile).read_text(encoding="utf8"))
         request = read()
-        if config.get("multi") and isinstance(request,dict) and request.get("op")=="status":
+        if config.get("multi") and isinstance(request,dict) and request.get("op") in ("status","readout"):
             send(diagnostics.inspect(config,request))
             return
         require((Path(config["home"]) / "cases.sqlite3").is_file(), "账本不存在")

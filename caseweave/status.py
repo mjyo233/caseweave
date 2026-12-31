@@ -33,7 +33,10 @@ def inspect(config, request=None, project=None):
     data = dict(version=VERSION, mode="multi" if host else "doctor",
                 ledger="unavailable", authentication="unchecked")
     if host:
-        require(request.get("args") == {}, "状态查询不接受参数")
+        if request.get("op") == "readout":
+            require(isinstance(request.get("args"), dict), "结果查询需要参数对象")
+        else:
+            require(request.get("args") == {}, "状态查询不接受参数")
         if config.get("version") != VERSION:
             return dict(data, status="version_mismatch", action="请重新生成补丁并重启 DSH。")
     book = Snapshot(config["home"], config["limit"])
@@ -44,6 +47,7 @@ def inspect(config, request=None, project=None):
         book.connection = c
         try:
             c.row_factory = sqlite3.Row
+            c.execute("PRAGMA trusted_schema=OFF")
             c.execute("BEGIN")
             roots = [Path(x[0]) for x in c.execute("SELECT root FROM projects")]
             path = client_path(config["path"], roots)
@@ -63,6 +67,9 @@ def inspect(config, request=None, project=None):
             if c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='dsh_context'").fetchone():
                 bound = c.execute("SELECT project,investigation FROM dsh_context WHERE session_hash=?",
                                   (cfg["session"],)).fetchone()
+            if request.get("op") == "readout":
+                from . import delivery
+                return delivery.readout(c, project, bound, request["args"])
             if not bound:
                 issues = [r[0] for r in c.execute("""SELECT issue FROM requests r JOIN packets p ON r.id=p.id
                     WHERE project=? AND p.kind='investigation' ORDER BY r.rowid DESC LIMIT 8""",(project,))]

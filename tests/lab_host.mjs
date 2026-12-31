@@ -12,9 +12,17 @@ let agent = {session: {id: 'initial'}}
 const tools = new Map()
 let conflict = false
 const cards = []
+const commands = new Map(), hooks = new Map()
+let guard
 const ctx = {
+  inject: (deps, mount) => {
+    assert.deepEqual(deps, ['commands'])
+    mount({ commands:{register:c => commands.set(c.name,c)} })
+  },
+  on: (name, listener) => hooks.set(name, listener),
   workingDirectory: {get: () => cwd, host: () => null},
   tools: {
+    guard: fn => { guard = fn },
     register: tool => tools.set(tool.name, tool),
     get: key => tools.get(key),
     getAll: () => conflict ? [{name: 'caseweave_review_demo'}] : [...tools.values()],
@@ -40,6 +48,23 @@ const call = async (name, args = {}) => JSON.parse(await tools.get('caseweave_' 
 const start = args => call('start_investigation', args)
 const advance = (revision, data) => call('advance_investigation', {revision, data})
 const issue = 'lab-case'
+const result = (rawInput = '', viewer = agent) => commands.get('cw-result').handler({
+  agent:viewer, signal:new AbortController().signal, rawInput,
+})
+const prompt = async text => hooks.get('agent/pre-step')({
+  agent, step:1, messages:[{source:{kind:'user'},content:[{type:'text', text}]}],
+}, async () => ({kind:'enter'}))
+assert.equal(tools.has('caseweave_cw-result'),false)
+assert.equal((await result()).kind,'error')
+await prompt('请使用 Caseweave 调查 ISSUE.md 和 absent-input.txt 中描述的问题。若指定材料不存在，请停止。')
+assert.ok(guard({agent, name:'shell'}))
+const failed = await start({issue,question:'Check?',materials:['ISSUE.md']})
+assert.equal(failed.status,'missing_material')
+assert.match(failed.action, /absent-input/)
+assert.ok(guard({agent,name:'read_file'}))
+assert.equal((await call('status')).binding,'unbound')
+await prompt('普通对话')
+assert.equal(guard({agent,name:'shell'}),undefined)
 assert.equal((await call('status')).binding, 'unbound')
 conflict = true
 assert.equal((await start({issue, question: 'Test'})).status, 'tool_conflict')
@@ -48,8 +73,11 @@ cwd = resolve('lab')
 assert.equal((await start({issue, question: 'Test'})).status, 'unregistered_workspace')
 cwd = root
 assert.equal((await start({issue, question:'Test', materials:['missing.txt']})).status, 'missing_material')
+await prompt('请用 Caseweave 调查 ISSUE.md 中的问题。')
 const initial = await start({issue, question:'Changed output?', materials:['ISSUE.md']})
 assert.equal(initial.phase, 'observe')
+assert.equal(guard({agent,name:'shell'}),undefined)
+assert.equal((await result()).kind,'error')
 for (let i = 0; i < steps.length; i++) {
   // Lose a receipt at each stage, reconnect in another chat and recover only by explicit issue.
   agent = {session: {id: 'resume-' + i}}
@@ -79,6 +107,7 @@ if (['quota','invalid'].includes(mode)) {
   assert.equal(review.failure, mode === 'quota' ? 'quota' : 'invalid_output')
 }
 if (expected === 'done') {
+  assert.match((await result()).text, /无已验收修订/)
   // Drop the result after the billable step. A new agent must see the same answer without re-dispatch.
   agent = {session: {id:'post-review'}}
   assert.equal((await start({issue})).ticket, frozen.ticket)
@@ -107,3 +136,23 @@ if (expected === 'done') {
     assert.equal((await start()).revision, 5)
   }
 }
+
+const snapshot = () => readFileSync('state/cases.sqlite3')
+const original = snapshot()
+const view = await result()
+assert.equal(view.kind,'success',view.text)
+assert.match(view.text,/原调查已保存/)
+if (expected === 'done') assert.match(view.text, mode === 'gaps' ? /未验收草稿/ : /原调查已保存 · 已验收修订/)
+if (mode === 'volume') {
+  assert.match(view.text,/下一页/)
+  assert.match((await result(' - 2')).text,/第 2\//)
+}
+const other = {session:{id:'new-session'}}
+assert.equal((await result('',other)).kind,'error')
+assert.equal((await result(issue,other)).kind,'success')
+assert.equal((await result('',other)).kind,'error')
+assert.equal((await result('not-found',other)).kind,'error')
+assert.equal((await result(' - 99999')).kind,'error')
+cwd = resolve('lab')
+assert.equal((await result(issue,other)).kind,'error')
+assert.deepEqual(snapshot(),original)

@@ -121,3 +121,71 @@ def export(home, key, project=None):
         c.execute("PRAGMA trusted_schema=OFF")
         c.execute("BEGIN")
         return read(c, key, project)
+
+
+def presentation(saved, page=1):
+    """Bounded local display for human readers, independent of chat completion."""
+    require(type(page) is int and page > 0, "页码必须为正整数")
+    revision = saved["amendment"]
+    label = "已验收修订" if revision else "无已验收修订"
+    if saved["draft_id"] is not None or saved["errors"]:
+        label += " · 有未验收草稿或拒绝记录"
+    header = (f"{saved['issue']} · r{saved['revision']} · 原调查已保存 · {label}\n"
+              f"D2 {saved['review_status'] or '无'} · 尝试记录 {len(saved['usage'])} · "
+              "聊天送达状态未知 · 只读")
+    parts = []
+
+    def section(title, value):
+        if value is None or value == []:
+            return
+        if not isinstance(value, str):
+            value = json.dumps(value, ensure_ascii=False, indent=2)
+        # Untrusted material: strip terminal control codes and prefix every data line.
+        value = re.sub(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]", " ", value)
+        parts.append(title + "\n│ " + value.replace("\n", "\n│ "))
+
+    if revision:
+        section("已验收修订", revision.get("report"))
+        section("剩余缺口", revision.get("gaps"))
+        section("下一步", revision.get("next_test"))
+        section("当前取舍", revision.get("decisions"))
+        section("人工更正", revision.get("decision_correction"))
+    section("原始调查", saved["report"])
+    section("复审意见（待核实）", saved["review"])
+    section("复审用量（null 表示未知）", saved["usage"])
+    section("未验收草稿，不能作为正式结论", saved["draft"])
+    section("拒绝记录", saved["errors"])
+    section("校验", saved["validation"])
+    section("逐题对账", saved["reconciliation"])
+    section("材料覆盖", saved.get("material_coverage"))
+    section("本地核算", saved["facts"])
+    body = "\n\n".join(parts)
+    size = 5000
+    pages = max(1, (len(body) + size - 1) // size)
+    require(page <= pages, "超出结果页数")
+    return dict(status="saved", page=page, pages=pages,
+                text=f"{header} · 第 {page}/{pages} 页\n\n" + body[(page-1)*size:page*size])
+
+
+def readout(c, project, bound, args):
+    """Use an existing binding or an explicit issue in this project. Never bind by reading."""
+    from .core import valid
+    require(set(args) <= {"issue", "page"}, "参数错误")
+    if "issue" in args:
+        matches = c.execute("""SELECT r.id FROM requests r JOIN packets p ON p.id=r.id
+            WHERE r.project=? AND r.issue=? AND p.kind='investigation'""",
+                            (project, valid(args["issue"]))).fetchall()
+        if len(matches) != 1 or (bound and matches[0][0] != bound[1]):
+            return dict(status="mismatch", action="工单与项目或会话不匹配，请检查工作区和工单号。")
+        key = matches[0][0]
+    elif bound:
+        key = bound[1]
+    else:
+        return dict(status="unbound_session", action="当前会话未绑定，请使用 /cw-result 工单号。")
+    row = Book.get(c, key, project)
+    if row["status"] != "done":
+        return dict(status="incomplete", action="调查尚未完成，未启动或恢复调查。")
+    try:
+        return presentation(read(c, key, project), args.get("page", 1))
+    except ValueError:
+        return dict(status="invalid_result", action="请核对结果关联或页码，未启动或恢复调查。")

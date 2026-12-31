@@ -260,7 +260,7 @@ def serve(run, exe, port):
           status["budget"]["remaining"], "未检查登录。")
     print(f"目标 http://{HOST}:{port} ，在 Windows 浏览器打开 DSH 输出的完整本机链接。"
           "勿分享链接或令牌。返回菜单前请保留此终端。", flush=True)
-    print("运行中按回车查看进度，s 打包统计，d 导出交付正文，q 停止本次 Web。均需回车确认。", flush=True)
+    print("运行中按回车查看进度，r 本机只读结果，s 打包统计，d 导出交付正文，q 停止本次 Web。均需回车确认。", flush=True)
     with subprocess.Popen(web_args(exe, port, run), cwd=run.root, env=dict(os.environ, PATH=web_path()),
                           stdin=subprocess.DEVNULL, start_new_session=True) as child:
         while child.poll() is None:
@@ -279,7 +279,7 @@ def serve(run, exe, port):
                     if child.poll() is None:
                         os.killpg(child.pid, signal.SIGINT)
                         return child.wait()
-                elif op in ("s", "d"):
+                elif op in ("s", "d", "r"):
                     package(run, op)
                 else:
                     describe(run)
@@ -291,7 +291,21 @@ def serve(run, exe, port):
         return child.returncode
 
 
+def show_result(run):
+    _, _, saved = run.snapshot()
+    require(saved, "调查还未完成，请先查看进度")
+    page = 1
+    while True:
+        view = delivery.presentation(saved, page)
+        print(view["text"])
+        if page >= view["pages"] or input("回车下一页，其他键回车返回 > "):
+            return
+        page += 1
+
+
 def package(run, op):
+    if op == "r":
+        return show_result(run)
     if op == "d" and input("正文含模型输出、草稿和来源信息，可能有敏感内容，仅限合成现场。输入 YES 导出 > ") != "YES":
         return
     name = export(run, op == "d")
@@ -371,7 +385,7 @@ def menu():
         print("\nCaseweave · Linux / WSL · R20")
         print("1 快速离线模拟    2 全部 Python / Node 回归    3 环境检查")
         print("4 新建仅 DS       5 新建 DS + 手动 D2         6 恢复现场")
-        print("7 进度 / 导出     8 安装独立 Linux DSH        0 退出")
+        print("7 进度 / 结果 / 导出     8 安装独立 Linux DSH        0 退出")
         choice = input("> ").strip()
         try:
             if choice == "0":
@@ -392,8 +406,8 @@ def menu():
                     start(BASE, run)
                 elif run:
                     describe(run)
-                    op = input("s 统计包，d 交付正文，回车返回 > ").strip().lower()
-                    if op in ("s", "d"):
+                    op = input("r 本机只读结果，s 统计包，d 交付正文，回车返回 > ").strip().lower()
+                    if op in ("s", "d", "r"):
                         package(run, op)
             elif choice == "8":
                 install()
